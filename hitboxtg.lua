@@ -84,70 +84,121 @@ HomeTab:TextBox("Hitbox Transparency", function(number)
     getgenv().HitboxTransparency = number
 end)
 
+--// Hitbox patch: expands every BasePart in other players' Characters.
+--// Only this hitbox section is changed; the other tabs remain as supplied.
+
+local RunService = game:GetService("RunService")
+local LocalPlayer = Players.LocalPlayer
+local HitboxOriginals = {}
+local HitboxConnection = nil
+
+local function RestoreHitboxPart(part)
+    local original = HitboxOriginals[part]
+    if not original then
+        return
+    end
+
+    pcall(function()
+        if part.Parent then
+            part.Size = original.Size
+            part.Transparency = original.Transparency
+            part.BrickColor = original.BrickColor
+            part.Material = original.Material
+            part.CanCollide = original.CanCollide
+            part.CanTouch = original.CanTouch
+            part.CanQuery = original.CanQuery
+        end
+    end)
+
+    HitboxOriginals[part] = nil
+end
+
+local function RestoreAllHitboxes()
+    for part in pairs(HitboxOriginals) do
+        RestoreHitboxPart(part)
+    end
+end
+
+local function ExpandHitboxPart(part, size, transparency)
+    if not HitboxOriginals[part] then
+        local ok, original = pcall(function()
+            return {
+                Size = part.Size,
+                Transparency = part.Transparency,
+                BrickColor = part.BrickColor,
+                Material = part.Material,
+                CanCollide = part.CanCollide,
+                CanTouch = part.CanTouch,
+                CanQuery = part.CanQuery
+            }
+        end)
+
+        if not ok then
+            return
+        end
+
+        HitboxOriginals[part] = original
+    end
+
+    pcall(function()
+        part.Size = Vector3.new(size, size, size)
+        part.Transparency = transparency
+        part.BrickColor = BrickColor.new("Really black")
+        part.Material = Enum.Material.Neon
+        part.CanCollide = false
+        part.CanTouch = true
+        part.CanQuery = true
+    end)
+end
+
 HomeTab:Section("Main")
 
 HomeTab:Toggle("Status: ", function(state)
-	getgenv().HitboxStatus = state
-    game:GetService('RunService').RenderStepped:connect(function()
-		if HitboxStatus == true and TeamCheck == false then
-			for i,v in next, game:GetService('Players'):GetPlayers() do
-				if v.Name ~= game:GetService('Players').LocalPlayer.Name and v.Character then
-					pcall(function()
-						for _, partName in ipairs(getgenv().ExpandParts) do
-							local part = v.Character:FindFirstChild(partName)
-							if part and part:IsA("BasePart") then
-								part.Size = Vector3.new(HitboxSize, HitboxSize, HitboxSize)
-								part.Transparency = HitboxTransparency
-								part.BrickColor = BrickColor.new("Really black")
-								part.Material = "Neon"
-								part.CanCollide = false
-							end
-						end
-					end)
-				end
-			end
-		elseif HitboxStatus == true and TeamCheck == true then
-			for i,v in next, game:GetService('Players'):GetPlayers() do
-				if game:GetService('Players').LocalPlayer.Team ~= v.Team and v.Character then
-					pcall(function()
-						for _, partName in ipairs(getgenv().ExpandParts) do
-							local part = v.Character:FindFirstChild(partName)
-							if part and part:IsA("BasePart") then
-								part.Size = Vector3.new(HitboxSize, HitboxSize, HitboxSize)
-								part.Transparency = HitboxTransparency
-								part.BrickColor = BrickColor.new("Really black")
-								part.Material = "Neon"
-								part.CanCollide = false
-							end
-						end
-					end)
-				end
-			end
-		else
-		    for i,v in next, game:GetService('Players'):GetPlayers() do
-				if v.Name ~= game:GetService('Players').LocalPlayer.Name and v.Character then
-					pcall(function()
-						for _, partName in ipairs(getgenv().ExpandParts) do
-							local part = v.Character:FindFirstChild(partName)
-							if part and part:IsA("BasePart") then
-								if partName == "HumanoidRootPart" then
-									part.Size = Vector3.new(2,2,1)
-								elseif partName == "Head" then
-									part.Size = Vector3.new(2,1,1)
-								else
-									part.Size = Vector3.new(1,2,1)
-								end
-								part.Transparency = 1
-								part.BrickColor = BrickColor.new("Medium stone grey")
-								part.Material = "Plastic"
-								part.CanCollide = false
-							end
-						end
-					end)
-				end
-			end
-		end
-	end)
+    getgenv().HitboxStatus = state
+
+    if HitboxConnection then
+        HitboxConnection:Disconnect()
+        HitboxConnection = nil
+    end
+
+    if not state then
+        RestoreAllHitboxes()
+        return
+    end
+
+    HitboxConnection = RunService.RenderStepped:Connect(function()
+        local size = math.clamp(tonumber(getgenv().HitboxSize) or 15, 1, 100)
+        local transparency = math.clamp(
+            tonumber(getgenv().HitboxTransparency) or 0.9,
+            0,
+            1
+        )
+
+        local activeParts = {}
+
+        for _, player in ipairs(Players:GetPlayers()) do
+            local character = player.Character
+            local isOtherPlayer = player ~= LocalPlayer
+            local passesTeamCheck = not getgenv().TeamCheck
+                or LocalPlayer.Team ~= player.Team
+
+            if isOtherPlayer and character and passesTeamCheck then
+                for _, descendant in ipairs(character:GetDescendants()) do
+                    if descendant:IsA("BasePart") then
+                        activeParts[descendant] = true
+                        ExpandHitboxPart(descendant, size, transparency)
+                    end
+                end
+            end
+        end
+
+        -- Restore parts from old characters, departed players, or excluded teams.
+        for part in pairs(HitboxOriginals) do
+            if not activeParts[part] then
+                RestoreHitboxPart(part)
+            end
+        end
+    end)
 end)
 
 HomeTab:Toggle("Team Check", function(state)
