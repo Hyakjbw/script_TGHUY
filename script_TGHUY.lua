@@ -1,10 +1,33 @@
--- Full Utility Menu Script 1.0
--- Features: ESP Player, Combat Hitbox, FOV/Aimbot (Team filter + distance slider + smooth 0.01..1.00),
---           ESP Text NPC, ESP Model (on-demand list), Misc (Fly + FPS Booster MAX)
--- Updates: Team Filter unified for ESP + Aimbot + Hitbox; Aim distance slider; Aim Smooth extended range; Fly fixed;
---          Model Hitbox excludes players + resets on toggle; adjustable sizes; FPS Booster MAX one-time.
+-- Modern Utility Menu Script 4.8.1 (Fixed: Model List Names, Category Tags & Toggle Logic)
+-- ########################################################
+-- ########################################################
+local function secure_bypass()
+    local success, err = pcall(function()
+        local mt = getrawmetatable(game)
+        local old_namecall = mt.__namecall
+        setreadonly(mt, false)
 
--- Services
+        mt.__namecall = newcclosure(function(self, ...)
+            local method = getnamecallmethod()
+            local args = {...}
+
+            if method == "FireServer" and self.Name == "OnPunishment" and self.Parent and self.Parent.Name == "FJsMovementAnticheat" then
+                return nil
+            end
+
+            return old_namecall(self, ...)
+        end)
+        setreadonly(mt, true)
+        print("✅ Anti-Cheat (FJsMovementAnticheat) Bypassed Successfully!")
+    end)
+    
+    if not success then
+        warn("⚠️ Bypass Warning: Executor might not support hookmetamethod. Anti-cheat might be active.")
+    end
+end
+secure_bypass()
+-- ########################################################
+
 local Players = game:GetService("Players")
 local LocalPlayer = Players.LocalPlayer
 local CoreGui = game:GetService("CoreGui")
@@ -12,57 +35,98 @@ local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local Camera = workspace.CurrentCamera
+local Lighting = game:GetService("Lighting")
+local StarterGui = game:GetService("StarterGui") 
 
 -- Global states
 local menuVisible = true
+local currentTab = "ESP"
 
 -- ESP players
 local highlightEnabled = false
 local highlightColor = Color3.fromRGB(0, 255, 128)
-local teamFilterEnabled = false -- Unified filter for ESP + Aimbot + Hitbox
+local teamFilterEnabled = false
+local espNameEnabled = false
+local espHealthEnabled = false
+local espDistanceEnabled = false
+local espTextConnection = nil
+local playerTextTags = {} 
 
 -- Combat
 local hitboxEnabled = false
-local hitboxSize = 6
-
--- Aimbot/FOV
+local hitboxSize = 10
+local headHitboxEnabled = false
+local headHitboxSize = 5
 local fovEnabled = false
-local fovSize = 120
-local aimSmooth = 0.25 -- 0.01 .. 1.00
+local fovSize = 40
+local aimSmooth = 0.50
 local stickyTarget = nil
 local fovCircle = nil
 local hue = 0
-local aimMaxDistance = math.huge -- ∞ default
+local aimMaxDistance = math.huge
 
 -- Misc
 local miscInfiniteJump = false
 local miscNoclip = false
 local miscSpeedEnabled = false
-local miscSpeedValue = 24
+local miscSpeedValue = 30
 local originalWalkSpeed = 16
-local miscFlyFollowEnabled = false
-local miscTargetName = ""
-local miscTargetPlayer = nil
 
--- Fly (camera-direction)
+-- Fly Variables
 local miscFlyEnabled = false
 local miscFlySpeed = 60
 local flyConn = nil
+local flyControlConnection = nil 
+local flyControl = {f = 0, b = 0, l = 0, r = 0, u = 0, d = 0} 
+local flySpeedV3 = 50 
 
--- ESP Model
-local espModelEnabled = true
-local modelHighlightList = {}
-local modelListFrameRef = nil -- reference to on-demand list panel
+-- Player Interaction Variables
+local currentTargetPlayer = nil
+local isFollowingPlayer = false
+local followSpeed = 30
+local followConnection = nil 
 
--- ESP Text NPC
-local ESPTextEnabled = false
-local ESPTextConnection = nil
+-- Bring All Variables
+local miscBringAllEnabled = false
+local bringAllConnection = nil
 
--- Model Hitbox (NPC only)
-local modelHitboxEnabled = false
+-- Lighting Variables
+local miscFullBrightEnabled = false 
+local fullBrightConnection = nil 
+local miscFogEnabled = false
+local originalLightingState = {
+    Brightness = 1, ClockTime = 14, FogEnd = 10000, FogStart = 0,
+    Ambient = Color3.fromRGB(127, 127, 127), OutdoorAmbient = Color3.fromRGB(127, 127, 127), GlobalShadows = true
+}
+
+-- Function Tab Variables
+local godModeEnabled = false
+local invisibleEnabled = false
+local spinBotEnabled = false
+local spinBotSpeed = 20
+local instantPromptEnabled = false 
+local godModeConnection = nil
+local invisibleConnection = nil
+local spinBotConnection = nil
+local instantPromptConnection = nil
+
+-- === MODEL ESP VARIABLES ===
+local espModelEnabled = false
+local autoHumanoidModelEnabled = false 
+local modelHighlightList = {} 
+local cachedModels = {} 
+local ESPTextEnabled = false 
+local modelHitboxEnabled = false 
 local modelHitboxSize = 6
+local modelHeadHitboxEnabled = false 
+local modelHeadHitboxSize = 5 
+local showingModelList = false
+local modelNotifyEnabled = false 
+local modelNotifyDistance = 100 
+local lastNotifyTime = 0 
+local modelESPConnection = nil 
 
--- Helpers
+-- Helper functions
 local function getHumanoid(c) return c and c:FindFirstChildOfClass("Humanoid") end
 local function getHRP(c) return c and c:FindFirstChild("HumanoidRootPart") end
 local function getHead(c) return c and (c:FindFirstChild("Head") or c:FindFirstChildWhichIsA("BasePart")) end
@@ -78,198 +142,311 @@ end
 local function tableContains(t,v) for _,x in ipairs(t) do if x==v then return true end end return false end
 local function tableRemoveValue(t,v) for i=#t,1,-1 do if t[i]==v then table.remove(t,i) return true end end return false end
 
--- Player ESP
+local function sendNotification(title, text)
+    StarterGui:SetCore("SendNotification", { Title = title; Text = text; Duration = 3; })
+end
+
+-- === LIGHTING HELPER FUNCTIONS ===
+local function saveOriginalLighting()
+    originalLightingState.Brightness = Lighting.Brightness
+    originalLightingState.ClockTime = Lighting.ClockTime
+    originalLightingState.FogEnd = Lighting.FogEnd
+    originalLightingState.FogStart = Lighting.FogStart
+    originalLightingState.Ambient = Lighting.Ambient
+    originalLightingState.OutdoorAmbient = Lighting.OutdoorAmbient
+    originalLightingState.GlobalShadows = Lighting.GlobalShadows
+end
+
+local function restoreLighting()
+    Lighting.Brightness = originalLightingState.Brightness
+    Lighting.ClockTime = originalLightingState.ClockTime
+    Lighting.Ambient = originalLightingState.Ambient
+    Lighting.OutdoorAmbient = originalLightingState.OutdoorAmbient
+    Lighting.GlobalShadows = originalLightingState.GlobalShadows
+end
+
+local function restoreFog()
+    Lighting.FogEnd = originalLightingState.FogEnd
+    Lighting.FogStart = originalLightingState.FogStart
+end
+
+-- === FPS BOOSTER FUNCTION ===
+local function boostFPS()
+    local terrain = workspace:FindFirstChildOfClass('Terrain')
+    if terrain then
+        terrain.WaterWaveSize = 0; terrain.WaterWaveSpeed = 0
+        terrain.WaterReflectance = 0; terrain.WaterTransparency = 0
+    end
+    Lighting.GlobalShadows = false; Lighting.FogEnd = 9e9; Lighting.Brightness = 0
+    settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+    for _, v in pairs(game:GetDescendants()) do
+        if v:IsA("Part") or v:IsA("UnionOperation") or v:IsA("CornerWedgePart") or v:IsA("TrussPart") then
+            v.Material = Enum.Material.SmoothPlastic; v.Reflectance = 0
+        elseif v:IsA("Decal") or v:IsA("Texture") then v.Transparency = 1
+        elseif v:IsA("ParticleEmitter") or v:IsA("Trail") then v.Lifetime = NumberRange.new(0)
+        elseif v:IsA("Explosion") then v.Visible = false end
+    end
+    sendNotification("FPS Booster", "Đã tối ưu hóa đồ họa (Low Settings)!")
+end
+
+-- Player ESP Highlight
 local function addPlayerHighlight(p)
     if not p or p == LocalPlayer or not p.Character then return end
-    local hl = p.Character:FindFirstChild("PlayerHighlight")
+    local char = p.Character
+    local hl = char:FindFirstChild("PlayerHighlight")
     if not hl then
-        hl = Instance.new("Highlight")
-        hl.Name = "PlayerHighlight"
-        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-        hl.Parent = p.Character
+        hl = Instance.new("Highlight"); hl.Name = "PlayerHighlight"
+        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop; hl.Parent = char
     end
-
-    if not highlightEnabled then
-        hl.Enabled = false
-        return
-    end
-
-    -- Team filter: hide teammates, red for enemies
-    if teamFilterEnabled and sameTeam(p, LocalPlayer) then
-        hl.Enabled = false
-        return
-    end
+    if not highlightEnabled then hl.Enabled = false; return end
+    if teamFilterEnabled and sameTeam(p, LocalPlayer) then hl.Enabled = false; return end
 
     hl.Enabled = true
-    if teamFilterEnabled and not sameTeam(p, LocalPlayer) then
-        hl.FillColor = Color3.fromRGB(255, 64, 64) -- enemy red
-    else
-        hl.FillColor = highlightColor
+    hl.FillColor = (teamFilterEnabled and not sameTeam(p, LocalPlayer)) and Color3.fromRGB(255, 64, 64) or highlightColor
+    hl.OutlineColor = Color3.new(1,1,1); hl.FillTransparency = 0.55; hl.OutlineTransparency = 0.05
+end
+
+-- === HÀM XỬ LÝ TEXT ESP PLAYER ===
+local function updatePlayerTextESP(p)
+    if p == LocalPlayer then return end
+    local char = p.Character; if not char then return end
+    local head = getHead(char); local hum = getHumanoid(char)
+    local enabled = espNameEnabled or espHealthEnabled or espDistanceEnabled
+    if not enabled or not head or not hum or hum.Health <= 0 then 
+        if playerTextTags[p] then playerTextTags[p]:Destroy(); playerTextTags[p] = nil end; return
     end
-    hl.OutlineColor = Color3.new(1,1,1)
-    hl.FillTransparency = 0.55
-    hl.OutlineTransparency = 0.05
+    local tag = playerTextTags[p]
+    if not tag or not tag.Parent then
+        tag = Instance.new("BillboardGui"); tag.Name = "PlayerESPText"
+        tag.Size = UDim2.new(0, 150, 0, 80); tag.StudsOffset = Vector3.new(0, 3.5, 0)
+        tag.AlwaysOnTop = true; tag.ExtentsOffset = Vector3.new(0, 0, 0); tag.Parent = char 
+        playerTextTags[p] = tag
+        local textLabel = Instance.new("TextLabel"); textLabel.Name = "ESPLabel"
+        textLabel.Size = UDim2.new(1, 0, 1, 0); textLabel.BackgroundTransparency = 1
+        textLabel.TextColor3 = Color3.fromRGB(240, 242, 250); textLabel.TextStrokeTransparency = 0.6
+        textLabel.Font = Enum.Font.SourceSansBold; textLabel.TextSize = 12 
+        textLabel.TextXAlignment = Enum.TextXAlignment.Center; textLabel.TextYAlignment = Enum.TextYAlignment.Top
+        textLabel.Parent = tag
+    end
+    if tag.Adornee ~= head then tag.Adornee = head end
+    local text = ""
+    if espNameEnabled then text = text .. p.Name .. "\n" end
+    if espHealthEnabled and hum.Health > 0 then
+        local health = math.floor(hum.Health + 0.5); local maxHealth = hum.MaxHealth
+        local hueValue = math.clamp(health/maxHealth * 0.35, 0, 0.35)
+        local healthColor = Color3.fromHSV(hueValue, 1, 1) 
+        text = text .. "<font color=\"rgb(" .. math.floor(healthColor.R*255) .. "," .. math.floor(healthColor.G*255) .. "," .. math.floor(healthColor.B*255) .. ")\">[" .. health .. " HP]</font>\n"
+    end
+    if espDistanceEnabled and getHRP(LocalPlayer.Character) and getHRP(char) then
+        local localHRP = getHRP(LocalPlayer.Character); local targetHRP = getHRP(char)
+        if localHRP and targetHRP then
+            local dist = math.floor((localHRP.Position - targetHRP.Position).Magnitude + 0.5)
+            text = text .. "{" .. dist .. "m}"
+        end
+    end
+    local textLabel = tag:FindFirstChild("ESPLabel")
+    if textLabel then textLabel.Text = text; textLabel.RichText = true end
+end
+
+local function startESPTextLoop()
+    if espTextConnection then return end 
+    espTextConnection = RunService.Heartbeat:Connect(function()
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer and p.Character then updatePlayerTextESP(p) end
+        end
+    end)
+end
+
+local function stopESPTextLoop()
+    if espTextConnection then espTextConnection:Disconnect(); espTextConnection = nil end
+    for p, tag in pairs(playerTextTags) do
+        if tag and tag.Parent then tag:Destroy() end; playerTextTags[p] = nil
+    end
+end
+
+-- Combat Hitbox
+local function applyHitboxToCharacter(p,c)
+    if not p or p==LocalPlayer or not c then return end
+    local hrp = getHRP(c); local head = getHead(c)
+    if not hrp or not head then return end
+    if teamFilterEnabled and sameTeam(p, LocalPlayer) then
+        hrp.Size = Vector3.new(2,2,1); hrp.Transparency = 1; hrp.CanCollide = true
+        head.Size = Vector3.new(1,1,1); head.Transparency = 1; return
+    end
+    if hitboxEnabled then
+        hrp.Size = Vector3.new(hitboxSize,hitboxSize,hitboxSize); hrp.Transparency = 0.7
+        hrp.CanCollide = false; hrp.CanTouch = true; hrp.CanQuery = true
+    else
+        hrp.Size = Vector3.new(2,2,1); hrp.Transparency = 1; hrp.CanCollide = true
+    end
+    if headHitboxEnabled then 
+        head.Size = Vector3.new(headHitboxSize, headHitboxSize, headHitboxSize); head.Transparency = 0.7
+        head.CanCollide = false; head.CanTouch = true; head.CanQuery = true
+    else
+        head.Size = Vector3.new(1, 1, 1); head.Transparency = 1
+    end
 end
 
 local function setupPlayerConnections(p)
     if not p or p==LocalPlayer then return end
-    p.CharacterAdded:Connect(function(char)
-        task.wait(0.2)
-        addPlayerHighlight(p)
-        if hitboxEnabled then
-            local hrp = getHRP(char)
-            if hrp then
-                -- skip teammates when team filter ON
-                if teamFilterEnabled and sameTeam(p, LocalPlayer) then
-                    hrp.Size = Vector3.new(2,2,1)
-                    hrp.Transparency = 1
-                    hrp.CanCollide = true
-                else
-                    hrp.Size = Vector3.new(hitboxSize,hitboxSize,hitboxSize)
-                    hrp.Transparency = 0.7
-                    hrp.CanCollide = false
-                end
-            end
-        end
-    end)
-    p.CharacterRemoving:Connect(function(char)
-        local hl = char and char:FindFirstChild("PlayerHighlight")
-        if hl then hl:Destroy() end
-    end)
-    if p.Character then
-        addPlayerHighlight(p)
-        if hitboxEnabled then
-            local hrp = getHRP(p.Character)
-            if hrp then
-                if teamFilterEnabled and sameTeam(p, LocalPlayer) then
-                    hrp.Size = Vector3.new(2,2,1)
-                    hrp.Transparency = 1
-                    hrp.CanCollide = true
-                else
-                    hrp.Size = Vector3.new(hitboxSize,hitboxSize,hitboxSize)
-                    hrp.Transparency = 0.7
-                    hrp.CanCollide = false
-                end
-            end
-        end
+    local function onCharacterAdded(char)
+        task.wait(0.3); addPlayerHighlight(p); applyHitboxToCharacter(p, char)
+        if espNameEnabled or espHealthEnabled or espDistanceEnabled then updatePlayerTextESP(p) end
     end
+    p.CharacterAdded:Connect(onCharacterAdded)
+    if p.Character then onCharacterAdded(p.Character) end
 end
 
--- Combat Hitbox (players) with Team Filter
-local function applyHitboxToCharacter(p,c)
-    if not p or p==LocalPlayer or not c then return end
-    local hrp = getHRP(c)
-    if not hrp then return end
-
-    -- Team filter: teammates reset to default, enemies get hitbox when enabled
-    if teamFilterEnabled and sameTeam(p, LocalPlayer) then
-        hrp.Size = Vector3.new(2,2,1)
-        hrp.Transparency = 1
-        hrp.CanCollide = true
-        return
-    end
-
-    if hitboxEnabled then
-        hrp.Size = Vector3.new(hitboxSize,hitboxSize,hitboxSize)
-        hrp.Transparency = 0.7
-        hrp.CanCollide = false
-    else
-        hrp.Size = Vector3.new(2,2,1)
-        hrp.Transparency = 1
-        hrp.CanCollide = true
-    end
-end
-
--- Model ESP
-local function findModelsByName(name)
-    local results = {}
-    if not name or name=="" then return results end
-    for _,obj in ipairs(workspace:GetDescendants()) do
-        if obj:IsA("Model") and obj.Name==name and not Players:GetPlayerFromCharacter(obj) then
-            table.insert(results, obj)
-        end
-    end
-    return results
-end
-
-local function applyModelHighlight()
-    if not espModelEnabled then
-        for _,obj in ipairs(workspace:GetDescendants()) do
-            if obj:IsA("Model") then
-                local hl=obj:FindFirstChild("ModelHighlight")
-                if hl then hl.Enabled=false end
-            end
-        end
-        return
-    end
-    for _,name in ipairs(modelHighlightList) do
-        for _,model in ipairs(findModelsByName(name)) do
-            local hl = model:FindFirstChild("ModelHighlight")
-            if not hl then
-                hl = Instance.new("Highlight")
-                hl.Name = "ModelHighlight"
-                hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-                hl.FillColor = Color3.fromRGB(255,200,0)
-                hl.OutlineColor = Color3.new(1,1,1)
-                hl.FillTransparency = 0.55
-                hl.OutlineTransparency = 0.05
-                hl.Parent = model
-            end
-            hl.Enabled = true
-        end
-    end
-end
-
--- Model Hitbox (NPC only)
-local function applyHitboxToModel(model)
-    if not model or not model:IsA("Model") then return end
-    if Players:GetPlayerFromCharacter(model) then return end -- exclude players
-    local hum = model:FindFirstChildOfClass("Humanoid")
-    local hrp = model:FindFirstChild("HumanoidRootPart")
-    if hum and hrp then
-        if modelHitboxEnabled then
-            hrp.Size = Vector3.new(modelHitboxSize,modelHitboxSize,modelHitboxSize)
-            hrp.Transparency = 0.7
-            hrp.CanCollide = false
-        else
-            hrp.Size = Vector3.new(2,2,1)
-            hrp.Transparency = 1
-            hrp.CanCollide = true
-        end
-    end
-end
-
--- ESP Text NPC
-local function createTextESPForModel(model)
-    if not model or not model:IsA("Model") then return end
-    if model:FindFirstChild("NameTag") then return end
-    local adornee = model:FindFirstChild("Head") or model:FindFirstChildWhichIsA("BasePart")
-    if not adornee then return end
-    local billboard = Instance.new("BillboardGui")
-    billboard.Name = "NameTag"
-    billboard.Adornee = adornee
-    billboard.Size = UDim2.new(0, 140, 0, 28)
-    billboard.StudsOffset = Vector3.new(0, 2.2, 0)
-    billboard.AlwaysOnTop = true
-    local label = Instance.new("TextLabel", billboard)
-    label.Size = UDim2.new(1, 0, 1, 0)
-    label.BackgroundTransparency = 1
-    label.Text = model.Name
-    label.TextColor3 = Color3.fromRGB(255, 200, 80)
-    label.TextStrokeTransparency = 0.6
-    label.TextScaled = true
-    label.Font = Enum.Font.SourceSansBold
-    billboard.Parent = model
-end
-
-local function scanNPCModelsForText()
-    for _,obj in ipairs(workspace:GetDescendants()) do
+-- =========================================================
+-- MODEL ESP & FUNCTIONS
+-- =========================================================
+local function refreshModelCache()
+    cachedModels = {}
+    for _, obj in ipairs(workspace:GetDescendants()) do
         if obj:IsA("Model") and not Players:GetPlayerFromCharacter(obj) then
-            if obj:FindFirstChildOfClass("Humanoid") and not obj:FindFirstChild("NameTag") then
-                createTextESPForModel(obj)
+            local inList = tableContains(modelHighlightList, obj.Name)
+            local hasHumanoid = false
+            if autoHumanoidModelEnabled then
+                local h = obj:FindFirstChildOfClass("Humanoid")
+                local root = obj:FindFirstChild("HumanoidRootPart") or obj:FindFirstChild("Head")
+                if h and h.Health > 0 and root then hasHumanoid = true end
             end
+            if inList or hasHumanoid then table.insert(cachedModels, obj) end
         end
     end
+end
+
+local function clearSpecificModelVisuals(modelName)
+    for i, model in ipairs(cachedModels) do
+        if model and model.Name == modelName then
+             local hl = model:FindFirstChild("ModelHighlight"); if hl then hl:Destroy() end
+             local tag = model:FindFirstChild("ModelNameTag"); if tag then tag:Destroy() end
+             local hrp = model:FindFirstChild("HumanoidRootPart")
+             if hrp then hrp.Size = Vector3.new(2, 2, 1); hrp.Transparency = 1; hrp.CanCollide = true end
+             local head = model:FindFirstChild("Head")
+             if head then head.Size = Vector3.new(1, 1, 1); head.Transparency = 0 end
+        end
+    end
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if obj:IsA("Model") and obj.Name == modelName then
+             local hl = obj:FindFirstChild("ModelHighlight"); if hl then hl:Destroy() end
+             local tag = obj:FindFirstChild("ModelNameTag"); if tag then tag:Destroy() end
+        end
+    end
+end
+
+local function clearAllModelVisuals()
+    for _, model in ipairs(cachedModels) do
+        if model then
+            local hl = model:FindFirstChild("ModelHighlight"); if hl then hl:Destroy() end
+            local tag = model:FindFirstChild("ModelNameTag"); if tag then tag:Destroy() end
+            local hrp = model:FindFirstChild("HumanoidRootPart")
+            if hrp then hrp.Size = Vector3.new(2, 2, 1); hrp.Transparency = 1; hrp.CanCollide = true end
+            local head = model:FindFirstChild("Head")
+            if head then head.Size = Vector3.new(1, 1, 1); head.Transparency = 0 end
+        end
+    end
+end
+
+local function updateModelVisuals()
+    if not espModelEnabled and not ESPTextEnabled and not modelHitboxEnabled and not modelNotifyEnabled and not modelHeadHitboxEnabled then return end
+    local myChar = LocalPlayer.Character; local myHRP = myChar and getHRP(myChar); local currentTime = tick()
+    for _, model in ipairs(cachedModels) do
+        if model and model.Parent then 
+            if Players:GetPlayerFromCharacter(model) then continue end
+            local isAuto = false
+            if autoHumanoidModelEnabled then
+                local h = model:FindFirstChildOfClass("Humanoid")
+                local root = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Head")
+                if h and h.Health > 0 and root then isAuto = true end
+            end
+            local shouldHighlight = tableContains(modelHighlightList, model.Name) or isAuto
+            if shouldHighlight then
+                local adornee = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Head") or model:FindFirstChildWhichIsA("BasePart")
+                if adornee then
+                    local distVal = 999999
+                    if myHRP then distVal = (myHRP.Position - adornee.Position).Magnitude end
+                    if espModelEnabled then
+                        local hl = model:FindFirstChild("ModelHighlight")
+                        if not hl then
+                            hl = Instance.new("Highlight"); hl.Name = "ModelHighlight"
+                            hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                            hl.FillColor = Color3.fromRGB(255,200,0); hl.OutlineColor = Color3.new(1,1,1)
+                            hl.FillTransparency = 0.55; hl.OutlineTransparency = 0.05; hl.Parent = model
+                        end
+                        hl.Enabled = true
+                    else
+                        local hl = model:FindFirstChild("ModelHighlight"); if hl then hl:Destroy() end
+                    end
+                    if modelHitboxEnabled then
+                        local hrp = model:FindFirstChild("HumanoidRootPart")
+                        if hrp then
+                            local targetSize = Vector3.new(modelHitboxSize, modelHitboxSize, modelHitboxSize)
+                            if hrp.Size ~= targetSize then
+                                hrp.Size = targetSize; hrp.Transparency = 0.7
+                                hrp.CanCollide = false; hrp.CanTouch = true; hrp.CanQuery = true 
+                            end
+                        end
+                    end
+                    if modelHeadHitboxEnabled then
+                        local head = model:FindFirstChild("Head")
+                        if head then
+                            local targetHeadSize = Vector3.new(modelHeadHitboxSize, modelHeadHitboxSize, modelHeadHitboxSize)
+                            if head.Size ~= targetHeadSize then
+                                head.Size = targetHeadSize; head.Transparency = 0.7
+                                head.CanCollide = false; head.CanTouch = true; head.CanQuery = true 
+                            end
+                        end
+                    end
+                    if ESPTextEnabled then
+                        local tag = model:FindFirstChild("ModelNameTag")
+                        if not tag then
+                            tag = Instance.new("BillboardGui"); tag.Name = "ModelNameTag"
+                            tag.Adornee = adornee; tag.Size = UDim2.new(0, 200, 0, 50)
+                            tag.StudsOffset = Vector3.new(0, 3, 0); tag.AlwaysOnTop = true
+                            local label = Instance.new("TextLabel", tag)
+                            label.Size = UDim2.new(1, 0, 1, 0); label.BackgroundTransparency = 1
+                            label.TextColor3 = Color3.fromRGB(255, 220, 100); label.TextStrokeTransparency = 0.5
+                            label.TextScaled = false; label.TextSize = 14; label.Font = Enum.Font.GothamBold
+                            tag.Parent = model
+                        end
+                        if tag.Adornee ~= adornee then tag.Adornee = adornee end
+                        local lbl = tag:FindFirstChildOfClass("TextLabel")
+                        if lbl then lbl.Text = string.format("%s\n[%d m]", model.Name, math.floor(distVal)) end
+                    else
+                        local tag = model:FindFirstChild("ModelNameTag"); if tag then tag:Destroy() end
+                    end
+                    if modelNotifyEnabled and distVal <= modelNotifyDistance then
+                        if currentTime - lastNotifyTime >= 3 then
+                            sendNotification("⚠️ CẢNH BÁO", "Tìm thấy: " .. model.Name .. " (" .. math.floor(distVal) .. "m)")
+                            lastNotifyTime = currentTime
+                        end
+                    end
+                end 
+            else
+                local hl = model:FindFirstChild("ModelHighlight"); if hl then hl:Destroy() end
+                local tag = model:FindFirstChild("ModelNameTag"); if tag then tag:Destroy() end
+            end
+        end 
+    end 
+end
+
+local function startModelLoop()
+    if modelESPConnection then return end
+    refreshModelCache() 
+    modelESPConnection = RunService.RenderStepped:Connect(function() updateModelVisuals() end)
+    workspace.DescendantAdded:Connect(function(obj)
+        if obj:IsA("Model") and not Players:GetPlayerFromCharacter(obj) then
+            local inList = tableContains(modelHighlightList, obj.Name)
+            local hasHumanoid = false
+            if autoHumanoidModelEnabled then
+                local h = obj:FindFirstChildOfClass("Humanoid")
+                local root = obj:FindFirstChild("HumanoidRootPart") or obj:FindFirstChild("Head")
+                if h and h.Health > 0 and root then hasHumanoid = true end
+            end
+            if inList or hasHumanoid then table.insert(cachedModels, obj) end
+        end
+    end)
 end
 
 -- FOV + Aimbot
@@ -277,23 +454,16 @@ local function ensureFOVCircle()
     if fovCircle then return end
     local ok, DrawingLib = pcall(function() return Drawing end)
     if ok and DrawingLib then
-        fovCircle = DrawingLib.new("Circle")
-        fovCircle.Filled = false
-        fovCircle.NumSides = 128
-        fovCircle.Thickness = 3
-        fovCircle.Visible = false
+        fovCircle = DrawingLib.new("Circle"); fovCircle.Filled = false
+        fovCircle.NumSides = 128; fovCircle.Thickness = 3; fovCircle.Visible = false
     end
 end
 
 local function getClosestTargetInFOV()
-    local center = Camera.ViewportSize/2
-    local best, bestDist = nil, math.huge
+    local center = Camera.ViewportSize/2; local best, bestDist = nil, math.huge
     for _,plr in ipairs(Players:GetPlayers()) do
         if isAlive(plr) and plr~=LocalPlayer then
-            -- Team filter: skip teammates
-            if teamFilterEnabled and sameTeam(plr, LocalPlayer) then
-                -- skip
-            else
+            if not (teamFilterEnabled and sameTeam(plr, LocalPlayer)) then
                 local head = getHead(plr.Character)
                 if head then
                     local wp, onScreen = Camera:WorldToViewportPoint(head.Position)
@@ -301,8 +471,7 @@ local function getClosestTargetInFOV()
                         local distScreen = (Vector2.new(wp.X, wp.Y) - Vector2.new(center.X, center.Y)).Magnitude
                         local dist3d = (head.Position - Camera.CFrame.Position).Magnitude
                         if dist3d <= aimMaxDistance and distScreen < bestDist and distScreen <= fovSize then
-                            bestDist = distScreen
-                            best = plr
+                            bestDist = distScreen; best = plr
                         end
                     end
                 end
@@ -312,794 +481,669 @@ local function getClosestTargetInFOV()
     return best
 end
 
--- Fly toggle (camera-direction)
-local function toggleFly()
-    miscFlyEnabled = not miscFlyEnabled
-    if miscFlyEnabled then
-        if flyConn then flyConn:Disconnect() end
-        flyConn = RunService.RenderStepped:Connect(function()
-            local hrp = getHRP(LocalPlayer.Character)
-            if not hrp then return end
-            local cam = Camera
-            local move = Vector3.new()
-            if UserInputService:IsKeyDown(Enum.KeyCode.W) then move += cam.CFrame.LookVector end
-            if UserInputService:IsKeyDown(Enum.KeyCode.S) then move -= cam.CFrame.LookVector end
-            if UserInputService:IsKeyDown(Enum.KeyCode.A) then move -= cam.CFrame.RightVector end
-            if UserInputService:IsKeyDown(Enum.KeyCode.D) then move += cam.CFrame.RightVector end
-            if UserInputService:IsKeyDown(Enum.KeyCode.Space) then move += cam.CFrame.UpVector end
-            if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then move -= cam.CFrame.UpVector end
-            if move.Magnitude > 0 then
-                hrp.CFrame = hrp.CFrame + move.Unit * (miscFlySpeed/10)
+-- UI Helper Functions
+local function createCorner(parent, radius)
+    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, radius or 10); c.Parent = parent; return c
+end
+local function createStroke(parent, thickness, color)
+    local s = Instance.new("UIStroke"); s.Thickness = thickness or 1.2
+    s.Color = color or Color3.fromRGB(100, 110, 180); s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    s.Parent = parent; return s
+end
+local function createButton(parent, text, size, color, callback)
+    local button = Instance.new("TextButton"); button.Size = size; button.BackgroundColor3 = color
+    button.Text = text; button.TextColor3 = Color3.fromRGB(255, 255, 255); button.Font = Enum.Font.GothamBold
+    button.TextSize = 12; button.AutoButtonColor = false; button.Parent = parent
+    createCorner(button, 6); createStroke(button, 1, Color3.fromRGB(80, 85, 130))
+    button.MouseButton1Click:Connect(callback); return button
+end
+
+local function createToggleButton(parent, text, state, callback)
+    local container = Instance.new("Frame"); container.Size = UDim2.new(1, -16, 0, 36)
+    container.BackgroundColor3 = Color3.fromRGB(40, 43, 62); container.BorderSizePixel = 0; container.Parent = parent
+    createCorner(container, 6); createStroke(container, 1, Color3.fromRGB(80, 85, 130))
+    local label = Instance.new("TextLabel"); label.Size = UDim2.new(1, -60, 1, 0); label.Position = UDim2.new(0, 10, 0, 0)
+    label.BackgroundTransparency = 1; label.Text = text; label.TextColor3 = Color3.fromRGB(240, 242, 250)
+    label.Font = Enum.Font.GothamMedium; label.TextSize = 12; label.TextXAlignment = Enum.TextXAlignment.Left; label.Parent = container
+    local toggle = Instance.new("TextButton"); toggle.Size = UDim2.new(0, 40, 0, 22)
+    toggle.Position = UDim2.new(1, -46, 0.5, -11)
+    toggle.BackgroundColor3 = state and Color3.fromRGB(80, 200, 120) or Color3.fromRGB(60, 65, 90)
+    toggle.Text = ""; toggle.AutoButtonColor = false; toggle.Parent = container; createCorner(toggle, 11)
+    local indicator = Instance.new("Frame"); indicator.Size = UDim2.new(0, 18, 0, 18)
+    indicator.Position = state and UDim2.new(1, -20, 0.5, -9) or UDim2.new(0, 2, 0.5, -9)
+    indicator.BackgroundColor3 = Color3.fromRGB(255, 255, 255); indicator.BorderSizePixel = 0; indicator.Parent = toggle
+    createCorner(indicator, 9)
+    toggle.MouseButton1Click:Connect(function()
+        state = not state; callback(state)
+        local targetColor = state and Color3.fromRGB(80, 200, 120) or Color3.fromRGB(60, 65, 90)
+        local targetPos = state and UDim2.new(1, -20, 0.5, -9) or UDim2.new(0, 2, 0.5, -9)
+        TweenService:Create(toggle, TweenInfo.new(0.2, Enum.EasingStyle.Quad), {BackgroundColor3 = targetColor}):Play()
+        TweenService:Create(indicator, TweenInfo.new(0.2, Enum.EasingStyle.Quad), {Position = targetPos}):Play()
+    end)
+    return container
+end
+
+local function createSlider(parent, text, value, min, max, callback)
+    local container = Instance.new("Frame"); container.Size = UDim2.new(1, -12, 0, 48)
+    container.BackgroundColor3 = Color3.fromRGB(40, 43, 62); container.BorderSizePixel = 0; container.Parent = parent
+    createCorner(container, 6); createStroke(container, 1, Color3.fromRGB(80, 85, 130))
+    local label = Instance.new("TextLabel"); label.Size = UDim2.new(1, -16, 0, 16); label.Position = UDim2.new(0, 8, 0, 6)
+    label.BackgroundTransparency = 1; label.Text = text .. ": " .. tostring(math.floor(value))
+    label.TextColor3 = Color3.fromRGB(240, 242, 250); label.Font = Enum.Font.GothamMedium
+    label.TextSize = 11; label.TextXAlignment = Enum.TextXAlignment.Left; label.Parent = container
+    local sliderBg = Instance.new("Frame"); sliderBg.Name = "SliderBg"; sliderBg.Size = UDim2.new(1, -16, 0, 6)
+    sliderBg.Position = UDim2.new(0, 8, 1, -20); sliderBg.BackgroundColor3 = Color3.fromRGB(30, 33, 48)
+    sliderBg.BorderSizePixel = 0; sliderBg.Parent = container; createCorner(sliderBg, 3)
+    local fill = Instance.new("Frame"); fill.Name = "Fill"
+    fill.Size = UDim2.new((value - min) / (max - min), 0, 1, 0); fill.BackgroundColor3 = Color3.fromRGB(100, 150, 255)
+    fill.BorderSizePixel = 0; fill.Parent = sliderBg; createCorner(fill, 3)
+    local handle = Instance.new("Frame"); handle.Name = "Handle"; handle.Size = UDim2.new(0, 16, 0, 16)
+    handle.Position = UDim2.new((value - min) / (max - min), -8, 0.5, -8); handle.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    handle.BorderSizePixel = 0; handle.ZIndex = 2; handle.Parent = container; createCorner(handle, 8)
+    createStroke(handle, 2, Color3.fromRGB(100, 150, 255))
+    local interactionFrame = Instance.new("TextButton"); interactionFrame.Name = "InteractionFrame"
+    interactionFrame.Size = UDim2.new(1, 0, 1, 0); interactionFrame.BackgroundTransparency = 1
+    interactionFrame.Text = ""; interactionFrame.AutoButtonColor = false; interactionFrame.ZIndex = 3; interactionFrame.Parent = container
+    local currentValue = value; local isDragging = false; local inputConnection = nil
+    local function updateSlider(newValue)
+        newValue = math.clamp(newValue, min, max); local displayValue = math.floor(newValue + 0.5) 
+        if displayValue ~= math.floor(currentValue + 0.5) then
+            currentValue = displayValue; local normalized = (currentValue - min) / (max - min)
+            fill.Size = UDim2.new(normalized, 0, 1, 0); handle.Position = UDim2.new(normalized, -8, 0.5, -8)
+            label.Text = text .. ": " .. tostring(currentValue); callback(currentValue)
+        end
+    end
+    local function calculateValueFromPosition(position)
+        local sliderWidth = sliderBg.AbsoluteSize.X; local sliderXPos = sliderBg.AbsolutePosition.X
+        if sliderWidth == 0 then return currentValue end 
+        local mouseX = position.X; local relativeX = (mouseX - sliderXPos) / sliderWidth
+        relativeX = math.clamp(relativeX, 0, 1); return min + (max - min) * relativeX
+    end
+    local function startDrag(input)
+        isDragging = true; updateSlider(calculateValueFromPosition(input.Position))
+        inputConnection = UserInputService.InputChanged:Connect(function(moveInput)
+            if isDragging and (moveInput.UserInputType == Enum.UserInputType.MouseMovement or moveInput.UserInputType == Enum.UserInputType.Touch) then
+                local pos = moveInput.Position
+                if moveInput.UserInputType == Enum.UserInputType.MouseMovement then pos = UserInputService:GetMouseLocation() end
+                updateSlider(calculateValueFromPosition(pos))
             end
         end)
-    else
-        if flyConn then flyConn:Disconnect() flyConn = nil end
+        UserInputService.InputEnded:Connect(function(endInput)
+            if endInput.UserInputType == Enum.UserInputType.MouseButton1 or endInput.UserInputType == Enum.UserInputType.Touch then
+                isDragging = false; if inputConnection then inputConnection:Disconnect() end
+            end
+        end)
     end
+    interactionFrame.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then startDrag(input) end
+    end)
+    return container
 end
 
--- UI Helpers
-local function createUICorner(parent, radius)
-    local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, radius or 8)
-    c.Parent = parent
-    return c
+local function createColorPicker(parent)
+    local container = Instance.new("Frame"); container.Size = UDim2.new(1, -16, 0, 60)
+    container.BackgroundColor3 = Color3.fromRGB(40, 43, 62); container.BorderSizePixel = 0; container.Parent = parent
+    createCorner(container, 6); createStroke(container, 1, Color3.fromRGB(80, 85, 130))
+    local label = Instance.new("TextLabel"); label.Size = UDim2.new(1, -20, 0, 16); label.Position = UDim2.new(0, 10, 0, 6)
+    label.BackgroundTransparency = 1; label.Text = "ESP Color"; label.TextColor3 = Color3.fromRGB(240, 242, 250)
+    label.Font = Enum.Font.GothamMedium; label.TextSize = 11; label.TextXAlignment = Enum.TextXAlignment.Left; label.Parent = container
+    local grid = Instance.new("Frame"); grid.Size = UDim2.new(1, -20, 0, 26); grid.Position = UDim2.new(0, 10, 0, 26)
+    grid.BackgroundTransparency = 1; grid.Parent = container
+    local layout = Instance.new("UIListLayout"); layout.FillDirection = Enum.FillDirection.Horizontal
+    layout.Padding = UDim.new(0, 4); layout.Parent = grid
+    local colors = {
+        {name = "Green", color = Color3.fromRGB(0, 255, 128)}, {name = "Red", color = Color3.fromRGB(255, 64, 64)},
+        {name = "Blue", color = Color3.fromRGB(64, 128, 255)}, {name = "Yellow", color = Color3.fromRGB(255, 225, 64)},
+        {name = "White", color = Color3.fromRGB(255, 255, 255)}, {name = "Gray", color = Color3.fromRGB(200, 200, 200)}
+    }
+    for _, colorData in ipairs(colors) do
+        local btn = Instance.new("TextButton"); btn.Size = UDim2.new(0, 26, 0, 26)
+        btn.BackgroundColor3 = colorData.color; btn.Text = ""; btn.AutoButtonColor = false; btn.Parent = grid
+        createCorner(btn, 6); createStroke(btn, 2, Color3.fromRGB(255, 255, 255))
+        btn.MouseEnter:Connect(function() TweenService:Create(btn, TweenInfo.new(0.15), {Size = UDim2.new(0, 28, 0, 28)}):Play() end)
+        btn.MouseLeave:Connect(function() TweenService:Create(btn, TweenInfo.new(0.15), {Size = UDim2.new(0, 26, 0, 26)}):Play() end)
+        btn.MouseButton1Click:Connect(function()
+            highlightColor = colorData.color
+            for _, p in ipairs(Players:GetPlayers()) do if p ~= LocalPlayer and p.Character then addPlayerHighlight(p) end end
+        end)
+    end
+    return container
 end
 
-local function makeSidebarButton(parent, text, order)
-    local btn = Instance.new("TextButton", parent)
-    btn.Size = UDim2.new(1, -16, 0, 32)
-    btn.Position = UDim2.new(0, 8, 0, (order - 1) * 36)
-    btn.BackgroundColor3 = Color3.fromRGB(50, 54, 78)
-    btn.Text = text
-    btn.TextColor3 = Color3.fromRGB(230, 230, 235)
-    btn.Font = Enum.Font.GothamBold
-    btn.TextSize = 13
-    btn.AutoButtonColor = false
-    createUICorner(btn, 10)
-    btn.MouseEnter:Connect(function()
-        TweenService:Create(btn, TweenInfo.new(0.12), {BackgroundColor3 = Color3.fromRGB(70, 74, 105)}):Play()
-    end)
-    btn.MouseLeave:Connect(function()
-        TweenService:Create(btn, TweenInfo.new(0.12), {BackgroundColor3 = Color3.fromRGB(50, 54, 78)}):Play()
-    end)
-    return btn
+local function createActionButton(parent, text, callback)
+    local btn = Instance.new("TextButton"); btn.Size = UDim2.new(1, -16, 0, 34)
+    btn.BackgroundColor3 = Color3.fromRGB(70, 100, 200); btn.Text = text
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255); btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 12; btn.AutoButtonColor = false; btn.Parent = parent; createCorner(btn, 6)
+    btn.MouseEnter:Connect(function() TweenService:Create(btn, TweenInfo.new(0.2), {BackgroundColor3 = Color3.fromRGB(90, 120, 220)}):Play() end)
+    btn.MouseLeave:Connect(function() TweenService:Create(btn, TweenInfo.new(0.2), {BackgroundColor3 = Color3.fromRGB(70, 100, 200)}):Play() end)
+    btn.MouseButton1Click:Connect(callback); return btn
 end
 
-local function makeButton(parent, text)
-    local btn = Instance.new("TextButton", parent)
-    btn.Size = UDim2.new(1, -12, 0, 32)
-    btn.Position = UDim2.new(0, 6, 0, 0)
-    btn.BackgroundColor3 = Color3.fromRGB(60, 62, 90)
-    btn.Text = text
-    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    btn.Font = Enum.Font.Gotham
-    btn.TextSize = 13
-    btn.AutoButtonColor = false
-    createUICorner(btn, 10)
-    btn.MouseEnter:Connect(function()
-        TweenService:Create(btn, TweenInfo.new(0.1), {BackgroundColor3 = Color3.fromRGB(82, 85, 120)}):Play()
+-- #############################################
+-- HÀM FLY MODE V3
+-- #############################################
+local function startFlyModeV3()
+    local chr = LocalPlayer.Character; local hum = getHumanoid(chr)
+    if not chr or not hum then 
+        chr = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait(); hum = getHumanoid(chr)
+        if not chr or not hum then return end
+    end
+    if flyConn then flyConn:Disconnect() end; if flyControlConnection then flyControlConnection:Disconnect() end
+    for i, state in ipairs(Enum.HumanoidStateType:GetEnumItems()) do
+        if state ~= Enum.HumanoidStateType.None then hum:SetStateEnabled(state, false) end
+    end
+    hum:ChangeState(Enum.HumanoidStateType.Swimming)
+    local targetPart = (chr.ClassName == "Model" and chr:FindFirstChild("UpperTorso")) or (chr.ClassName == "Model" and chr:FindFirstChild("Torso")) or getHRP(chr)
+    if not targetPart then return end
+    if targetPart:FindFirstChild("BodyGyro") then targetPart.BodyGyro:Destroy() end
+    if targetPart:FindFirstChild("BodyVelocity") then targetPart.BodyVelocity:Destroy() end
+    local bg = Instance.new("BodyGyro", targetPart); bg.P = 9e4; bg.MaxTorque = Vector3.new(9e9, 9e9, 9e9); bg.CFrame = targetPart.CFrame
+    local bv = Instance.new("BodyVelocity", targetPart); bv.Velocity = Vector3.new(0, 0, 0); bv.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+    hum.PlatformStand = true
+    flyControlConnection = UserInputService.InputChanged:Connect(function(input)
+        if not miscFlyEnabled then return end
+        local key = input.KeyCode; local isDown = input.UserInputState == Enum.UserInputState.Begin
+        if key == Enum.KeyCode.W then flyControl.f = isDown and 1 or 0
+        elseif key == Enum.KeyCode.S then flyControl.b = isDown and -1 or 0
+        elseif key == Enum.KeyCode.A then flyControl.l = isDown and -1 or 0
+        elseif key == Enum.KeyCode.D then flyControl.r = isDown and 1 or 0
+        elseif key == Enum.KeyCode.Space then flyControl.u = isDown and 1 or 0
+        elseif key == Enum.KeyCode.LeftShift or key == Enum.KeyCode.RightShift then flyControl.d = isDown and -1 or 0 end
     end)
-    btn.MouseLeave:Connect(function()
-        TweenService:Create(btn, TweenInfo.new(0.1), {BackgroundColor3 = Color3.fromRGB(60, 62, 90)}):Play()
-    end)
-    return btn
-end
-
-local function makeSmallButton(parent, text, color)
-    local btn = Instance.new("TextButton", parent)
-    btn.Size = UDim2.new(0, 148, 0, 30)
-    btn.BackgroundColor3 = color or Color3.fromRGB(80, 82, 110)
-    btn.Text = text
-    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    btn.Font = Enum.Font.Gotham
-    btn.TextSize = 12
-    btn.AutoButtonColor = false
-    createUICorner(btn, 8)
-    btn.MouseEnter:Connect(function()
-        TweenService:Create(btn, TweenInfo.new(0.1), {BackgroundColor3 = (color or Color3.fromRGB(95, 97, 130))}):Play()
-    end)
-    btn.MouseLeave:Connect(function()
-        TweenService:Create(btn, TweenInfo.new(0.1), {BackgroundColor3 = (color or Color3.fromRGB(80, 82, 110))}):Play()
-    end)
-    return btn
-end
-
-local function makeGroup(parent, titleText, height)
-    local group = Instance.new("Frame", parent)
-    group.Size = UDim2.new(1, -12, 0, height or 110)
-    group.BackgroundTransparency = 1
-
-    local label = Instance.new("TextLabel", group)
-    label.Size = UDim2.new(1, 0, 0, 20)
-    label.Text = titleText
-    label.TextColor3 = Color3.fromRGB(220, 220, 230)
-    label.Font = Enum.Font.Gotham
-    label.TextSize = 12
-    label.BackgroundTransparency = 1
-    label.TextXAlignment = Enum.TextXAlignment.Left
-
-    local gridContainer = Instance.new("Frame", group)
-    gridContainer.Size = UDim2.new(1, 0, 1, -24)
-    gridContainer.Position = UDim2.new(0, 0, 0, 24)
-    gridContainer.BackgroundTransparency = 1
-
-    local grid = Instance.new("UIGridLayout", gridContainer)
-    grid.CellSize = UDim2.new(0, 148, 0, 30)
-    grid.CellPadding = UDim2.new(0, 6, 0, 6)
-    grid.FillDirectionMaxCells = 2
-
-    return group, gridContainer
-end
-
--- Build menu
-local function createMenu()
-    if CoreGui:FindFirstChild("UtilityMenu") then CoreGui.UtilityMenu:Destroy() end
-
-    local screenGui = Instance.new("ScreenGui", CoreGui)
-    screenGui.Name = "UtilityMenu"
-    screenGui.ResetOnSpawn = false
-    screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Global
-
-    local toggleBtn = Instance.new("TextButton", screenGui)
-    toggleBtn.Size = UDim2.new(0, 36, 0, 36)
-    toggleBtn.Position = UDim2.new(0.02, 0, 0.06, 0)
-    toggleBtn.BackgroundColor3 = Color3.fromRGB(30, 32, 45)
-    toggleBtn.Text = "☰"
-    toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    toggleBtn.Font = Enum.Font.GothamBold
-    toggleBtn.TextSize = 18
-    toggleBtn.Draggable = true
-    createUICorner(toggleBtn, 12)
-
-    local mainFrame = Instance.new("Frame", screenGui)
-    mainFrame.Name = "Main"
-    mainFrame.Size = UDim2.new(0, 390, 0, 300)
-    mainFrame.Position = UDim2.new(0.06, 0, 0.14, 0)
-    mainFrame.BackgroundColor3 = Color3.fromRGB(22, 24, 34)
-    mainFrame.BorderSizePixel = 0
-    mainFrame.Active = true
-    mainFrame.Draggable = true
-    createUICorner(mainFrame, 12)
-    local strokeMain = Instance.new("UIStroke", mainFrame)
-    strokeMain.Thickness = 1.6
-    strokeMain.Color = Color3.fromRGB(85, 90, 140)
-
-    toggleBtn.MouseButton1Click:Connect(function()
-        menuVisible = not menuVisible
-        mainFrame.Visible = menuVisible
-    end)
-
-    local header = Instance.new("Frame", mainFrame)
-    header.Size = UDim2.new(1, 0, 0, 36)
-    header.BackgroundColor3 = Color3.fromRGB(34, 37, 54)
-    header.BorderSizePixel = 0
-    createUICorner(header, 12)
-
-    local title = Instance.new("TextLabel", header)
-    title.Size = UDim2.new(1, -16, 1, 0)
-    title.Position = UDim2.new(0, 8, 0, 0)
-    title.BackgroundTransparency = 1
-    title.Text = "Utility Menu"
-    title.TextColor3 = Color3.fromRGB(255, 255, 255)
-    title.Font = Enum.Font.GothamBold
-    title.TextSize = 16
-    title.TextXAlignment = Enum.TextXAlignment.Left
-
-    local sidebar = Instance.new("Frame", mainFrame)
-    sidebar.Size = UDim2.new(0, 120, 1, -44)
-    sidebar.Position = UDim2.new(0, 0, 0, 44)
-    sidebar.BackgroundColor3 = Color3.fromRGB(28, 30, 44)
-    sidebar.BorderSizePixel = 0
-    createUICorner(sidebar, 12)
-    local strokeSidebar = Instance.new("UIStroke", sidebar)
-    strokeSidebar.Thickness = 1.2
-    strokeSidebar.Color = Color3.fromRGB(70, 75, 120)
-
-    local content = Instance.new("ScrollingFrame", mainFrame)
-    content.Size = UDim2.new(1, -136, 1, -44)
-    content.Position = UDim2.new(0, 128, 0, 44)
-    content.BackgroundColor3 = Color3.fromRGB(24, 26, 38)
-    content.BorderSizePixel = 0
-    content.ScrollBarThickness = 6
-    content.AutomaticCanvasSize = Enum.AutomaticSize.None
-    content.CanvasSize = UDim2.new(0, 0, 0, 2400)
-    createUICorner(content, 12)
-
-    local padContent = Instance.new("UIPadding", content)
-    padContent.PaddingTop = UDim.new(0, 8)
-    padContent.PaddingLeft = UDim.new(0, 8)
-    padContent.PaddingRight = UDim.new(0, 8)
-    padContent.PaddingBottom = UDim.new(0, 8)
-
-    local listContent = Instance.new("UIListLayout", content)
-    listContent.Padding = UDim.new(0, 8)
-    listContent.FillDirection = Enum.FillDirection.Vertical
-    listContent.HorizontalAlignment = Enum.HorizontalAlignment.Center
-    listContent.SortOrder = Enum.SortOrder.LayoutOrder
-
-    local function clearContent()
-        for _,c in ipairs(content:GetChildren()) do
-            if c:IsA("Frame") then c:Destroy() end
+    flyConn = RunService.RenderStepped:Connect(function()
+        if not miscFlyEnabled or not targetPart.Parent or not targetPart:FindFirstChild("BodyGyro") then stopFlyModeV3(); return end
+        local currentSpeed = flySpeedV3
+        local keyVector = Vector3.new(flyControl.l + flyControl.r, flyControl.u + flyControl.d, flyControl.f + flyControl.b)
+        local cameraCF = Camera.CFrame
+        if keyVector.Magnitude > 0 then
+            local direction = (cameraCF.LookVector * keyVector.Z) + (cameraCF.RightVector * keyVector.X) + (cameraCF.UpVector * keyVector.Y)
+            bv.Velocity = direction.Unit * currentSpeed
+            bg.CFrame = cameraCF * CFrame.Angles(-math.rad((flyControl.f + flyControl.b) * 10), 0, 0)
+        elseif hum.MoveDirection.Magnitude > 0 then
+            bv.Velocity = hum.MoveDirection * currentSpeed; bg.CFrame = Camera.CFrame
+        else
+            bv.Velocity = Vector3.new(0, 0, 0); bg.CFrame = Camera.CFrame 
         end
-        modelListFrameRef = nil
-    end
+    end)
+end
 
-    local function makePane(titleText)
-        local pane = Instance.new("Frame", content)
-        pane.Size = UDim2.new(1, -12, 0, 0)
-        pane.BackgroundColor3 = Color3.fromRGB(32, 34, 48)
-        pane.BorderSizePixel = 0
-        pane.LayoutOrder = #content:GetChildren() + 1
-        createUICorner(pane, 10)
-        local stroke = Instance.new("UIStroke", pane); stroke.Thickness = 1; stroke.Color = Color3.fromRGB(80, 85, 130)
-        local list = Instance.new("UIListLayout", pane); list.Padding = UDim.new(0, 8); list.FillDirection = Enum.FillDirection.Vertical; list.SortOrder = Enum.SortOrder.LayoutOrder
-        local headerPane = Instance.new("TextLabel", pane)
-        headerPane.Size = UDim2.new(1, -12, 0, 24); headerPane.Position = UDim2.new(0, 6, 0, 6)
-        headerPane.BackgroundTransparency = 1; headerPane.Text = titleText; headerPane.TextColor3 = Color3.fromRGB(235, 235, 245)
-        headerPane.Font = Enum.Font.GothamBold; headerPane.TextSize = 14; headerPane.TextXAlignment = Enum.TextXAlignment.Left
-        return pane
+local function stopFlyModeV3()
+    if flyConn then flyConn:Disconnect(); flyConn = nil end
+    if flyControlConnection then flyControlConnection:Disconnect(); flyControlConnection = nil end
+    local chr = LocalPlayer.Character
+    if chr then
+        local hum = getHumanoid(chr)
+        local targetPart = (chr.ClassName == "Model" and chr:FindFirstChild("UpperTorso")) or (chr.ClassName == "Model" and chr:FindFirstChild("Torso")) or getHRP(chr)
+        if targetPart then
+            if targetPart:FindFirstChild("BodyGyro") then targetPart.BodyGyro:Destroy() end
+            if targetPart:FindFirstChild("BodyVelocity") then targetPart.BodyVelocity:Destroy() end
+        end
+        if hum then
+            hum.PlatformStand = false
+            for i, state in ipairs(Enum.HumanoidStateType:GetEnumItems()) do hum:SetStateEnabled(state, true) end
+            hum:ChangeState(Enum.HumanoidStateType.Running)
+        end
+    end
+    flyControl = {f = 0, b = 0, l = 0, r = 0, u = 0, d = 0} 
+end
+
+-- Build Menu
+local function createMenu()
+    saveOriginalLighting()
+    if CoreGui:FindFirstChild("ModernUtilityMenu") then CoreGui.ModernUtilityMenu:Destroy() end
+    local screenGui = Instance.new("ScreenGui"); screenGui.Name = "ModernUtilityMenu"
+    screenGui.ResetOnSpawn = false; screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Global; screenGui.Parent = CoreGui
+    local toggleBtn = Instance.new("TextButton"); toggleBtn.Size = UDim2.new(0, 40, 0, 40)
+    toggleBtn.Position = UDim2.new(0.02, 0, 0.08, 0); toggleBtn.BackgroundColor3 = Color3.fromRGB(40, 45, 70)
+    toggleBtn.Text = "☰"; toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255); toggleBtn.Font = Enum.Font.GothamBold
+    toggleBtn.TextSize = 18; toggleBtn.Draggable = true; toggleBtn.Parent = screenGui
+    createCorner(toggleBtn, 10); createStroke(toggleBtn, 2, Color3.fromRGB(100, 110, 180))
+    local mainFrame = Instance.new("Frame"); mainFrame.Name = "Main"; mainFrame.Size = UDim2.new(0, 420, 0, 360) 
+    mainFrame.Position = UDim2.new(0.5, -210, 0.5, -180); mainFrame.BackgroundColor3 = Color3.fromRGB(28, 30, 45)
+    mainFrame.BorderSizePixel = 0; mainFrame.Active = true; mainFrame.Draggable = true; mainFrame.Parent = screenGui
+    createCorner(mainFrame, 12); createStroke(mainFrame, 2, Color3.fromRGB(100, 110, 180))
+    local header = Instance.new("Frame"); header.Size = UDim2.new(1, 0, 0, 40); header.BackgroundColor3 = Color3.fromRGB(35, 38, 55)
+    header.BorderSizePixel = 0; header.Parent = mainFrame; createCorner(header, 12)
+    local title = Instance.new("TextLabel"); title.Size = UDim2.new(1, -20, 1, 0); title.Position = UDim2.new(0, 12, 0, 0)
+    title.BackgroundTransparency = 1; title.Text = "🛠️ Menu 4.8.1 (Fixed Model List)"
+    title.TextColor3 = Color3.fromRGB(255, 255, 255); title.Font = Enum.Font.GothamBold
+    title.TextSize = 14; title.TextXAlignment = Enum.TextXAlignment.Left; title.Parent = header
+    local sidebar = Instance.new("Frame"); sidebar.Size = UDim2.new(0, 100, 1, -50); sidebar.Position = UDim2.new(0, 8, 0, 50)
+    sidebar.BackgroundColor3 = Color3.fromRGB(32, 35, 50); sidebar.BorderSizePixel = 0; sidebar.Parent = mainFrame
+    createCorner(sidebar, 8); createStroke(sidebar, 1, Color3.fromRGB(80, 85, 130))
+    local sidebarLayout = Instance.new("UIListLayout"); sidebarLayout.Padding = UDim.new(0, 5)
+    sidebarLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center; sidebarLayout.Parent = sidebar
+    local sidebarPadding = Instance.new("UIPadding"); sidebarPadding.PaddingTop = UDim.new(0, 6); sidebarPadding.Parent = sidebar
+    local contentFrame = Instance.new("ScrollingFrame"); contentFrame.Name = "ContentFrame"
+    contentFrame.Size = UDim2.new(1, -120, 1, -60); contentFrame.Position = UDim2.new(0, 110, 0, 50)
+    contentFrame.BackgroundColor3 = Color3.fromRGB(24, 26, 38); contentFrame.BorderSizePixel = 0
+    contentFrame.ScrollBarThickness = 4; contentFrame.ScrollBarImageColor3 = Color3.fromRGB(100, 110, 180)
+    contentFrame.CanvasSize = UDim2.new(0, 0, 0, 0); contentFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    contentFrame.Parent = mainFrame; createCorner(contentFrame, 8)
+    local contentLayout = Instance.new("UIListLayout"); contentLayout.Padding = UDim.new(0, 6)
+    contentLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center; contentLayout.Parent = contentFrame
+    local contentPadding = Instance.new("UIPadding"); contentPadding.PaddingTop = UDim.new(0, 6)
+    contentPadding.PaddingBottom = UDim.new(0, 6); contentPadding.PaddingLeft = UDim.new(0, 4)
+    contentPadding.PaddingRight = UDim.new(0, 4); contentPadding.Parent = contentFrame
+    toggleBtn.MouseButton1Click:Connect(function() menuVisible = not menuVisible; mainFrame.Visible = menuVisible end)
+    local tabButtons = {}
+    local function createTabButton(text, icon)
+        local btn = Instance.new("TextButton"); btn.Size = UDim2.new(1, -10, 0, 32)
+        btn.BackgroundColor3 = Color3.fromRGB(45, 50, 70); btn.Text = icon .. " " .. text
+        btn.TextColor3 = Color3.fromRGB(200, 205, 220); btn.Font = Enum.Font.GothamBold
+        btn.TextSize = 11; btn.AutoButtonColor = false; btn.Parent = sidebar; createCorner(btn, 6)
+        tabButtons[text] = btn
+        btn.MouseEnter:Connect(function()
+            if currentTab ~= text then
+                TweenService:Create(btn, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(60, 65, 90), TextColor3 = Color3.fromRGB(255, 255, 255)}):Play()
+            end
+        end)
+        btn.MouseLeave:Connect(function()
+            if currentTab ~= text then
+                TweenService:Create(btn, TweenInfo.new(0.15), {BackgroundColor3 = Color3.fromRGB(45, 50, 70), TextColor3 = Color3.fromRGB(200, 205, 220)}):Play()
+            end
+        end)
+        return btn
+    end
+    local function clearContent()
+        for _, child in ipairs(contentFrame:GetChildren()) do
+            if child:IsA("Frame") or child:IsA("TextButton") or child:IsA("TextLabel") or child:IsA("ScrollingFrame") then child:Destroy() end
+        end
+    end
+    local function setActiveTab(tabName)
+        currentTab = tabName
+        for name, btn in pairs(tabButtons) do
+            if name == tabName then
+                btn.BackgroundColor3 = Color3.fromRGB(70, 100, 200); btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+            else
+                btn.BackgroundColor3 = Color3.fromRGB(45, 50, 70); btn.TextColor3 = Color3.fromRGB(200, 205, 220)
+            end
+        end
     end
 
     -- ESP Tab
     local function showESP()
-        clearContent()
-        local pane = makePane("ESP")
-
-        local hlBtn = makeButton(pane, "Highlight players: " .. (highlightEnabled and "ON" or "OFF"))
-        hlBtn.MouseButton1Click:Connect(function()
-            highlightEnabled = not highlightEnabled
-            hlBtn.Text = "Highlight players: " .. (highlightEnabled and "ON" or "OFF")
-            for _, p in ipairs(Players:GetPlayers()) do
-                if p ~= LocalPlayer and p.Character then addPlayerHighlight(p) end
-            end
+        clearContent(); setActiveTab("ESP"); showingModelList = false
+        createToggleButton(contentFrame, "Highlight Players", highlightEnabled, function(state)
+            highlightEnabled = state
+            for _, p in ipairs(Players:GetPlayers()) do if p ~= LocalPlayer and p.Character then addPlayerHighlight(p) end end
         end)
-
-        local teamBtn = makeButton(pane, "Team Filter: " .. (teamFilterEnabled and "ON" or "OFF"))
-        teamBtn.MouseButton1Click:Connect(function()
-            teamFilterEnabled = not teamFilterEnabled
-            teamBtn.Text = "Team Filter: " .. (teamFilterEnabled and "ON" or "OFF")
-            for _, p in ipairs(Players:GetPlayers()) do
-                if p ~= LocalPlayer and p.Character then addPlayerHighlight(p) end
-            end
+        createToggleButton(contentFrame, "Team Filter (Highlight/Hitbox)", teamFilterEnabled, function(state)
+            teamFilterEnabled = state
+            for _, p in ipairs(Players:GetPlayers()) do if p ~= LocalPlayer and p.Character then addPlayerHighlight(p); applyHitboxToCharacter(p, p.Character) end end
         end)
-
-        local colorGroup, colorGrid = makeGroup(pane, "ESP color", 110)
-        -- ESP color options (phiên bản 1.1)
-local c1 = makeSmallButton(colorGrid, "Green", Color3.fromRGB(0,255,128))
-local c2 = makeSmallButton(colorGrid, "Red", Color3.fromRGB(255,64,64))
-local c3 = makeSmallButton(colorGrid, "Blue", Color3.fromRGB(64,128,255))
-local c4 = makeSmallButton(colorGrid, "Yellow", Color3.fromRGB(255,225,64))
--- thêm màu mới dễ nhìn
-local c5 = makeSmallButton(colorGrid, "White", Color3.fromRGB(255,255,255))
-local c6 = makeSmallButton(colorGrid, "Light Gray", Color3.fromRGB(220,220,220))
-local c7 = makeSmallButton(colorGrid, "Gray", Color3.fromRGB(200,200,200))
-
-c1.MouseButton1Click:Connect(function() highlightColor = Color3.fromRGB(0,255,128); for _, p in ipairs(Players:GetPlayers()) do if p~=LocalPlayer and p.Character then addPlayerHighlight(p) end end end)
-c2.MouseButton1Click:Connect(function() highlightColor = Color3.fromRGB(255,64,64); for _, p in ipairs(Players:GetPlayers()) do if p~=LocalPlayer and p.Character then addPlayerHighlight(p) end end end)
-c3.MouseButton1Click:Connect(function() highlightColor = Color3.fromRGB(64,128,255); for _, p in ipairs(Players:GetPlayers()) do if p~=LocalPlayer and p.Character then addPlayerHighlight(p) end end end)
-c4.MouseButton1Click:Connect(function() highlightColor = Color3.fromRGB(255,225,64); for _, p in ipairs(Players:GetPlayers()) do if p~=LocalPlayer and p.Character then addPlayerHighlight(p) end end end)
-c5.MouseButton1Click:Connect(function() highlightColor = Color3.fromRGB(255,255,255); for _, p in ipairs(Players:GetPlayers()) do if p~=LocalPlayer and p.Character then addPlayerHighlight(p) end end end)
-c6.MouseButton1Click:Connect(function() highlightColor = Color3.fromRGB(220,220,220); for _, p in ipairs(Players:GetPlayers()) do if p~=LocalPlayer and p.Character then addPlayerHighlight(p) end end end)
-c7.MouseButton1Click:Connect(function() highlightColor = Color3.fromRGB(200,200,200); for _, p in ipairs(Players:GetPlayers()) do if p~=LocalPlayer and p.Character then addPlayerHighlight(p) end end end)
+        createColorPicker(contentFrame)
+        local function toggleESPTextLoop()
+            local enabled = espNameEnabled or espHealthEnabled or espDistanceEnabled
+            if enabled then startESPTextLoop() else stopESPTextLoop() end
+        end
+        createToggleButton(contentFrame, "ESP Name", espNameEnabled, function(state) espNameEnabled = state; toggleESPTextLoop() end)
+        createToggleButton(contentFrame, "ESP Health (HP)", espHealthEnabled, function(state) espHealthEnabled = state; toggleESPTextLoop() end)
+        createToggleButton(contentFrame, "ESP Distance (m)", espDistanceEnabled, function(state) espDistanceEnabled = state; toggleESPTextLoop() end)
     end
 
     -- Combat Tab
     local function showCombat()
-        clearContent()
-        local pane = makePane("Combat")
-
-        local hitboxBtn = makeButton(pane, "Hitbox: " .. (hitboxEnabled and "ON" or "OFF"))
-        hitboxBtn.MouseButton1Click:Connect(function()
-            hitboxEnabled = not hitboxEnabled
-            hitboxBtn.Text = "Hitbox: " .. (hitboxEnabled and "ON" or "OFF")
-            for _, p in ipairs(Players:GetPlayers()) do
-                if p ~= LocalPlayer and p.Character then applyHitboxToCharacter(p, p.Character) end
-            end
+        clearContent(); setActiveTab("Combat"); showingModelList = false
+        createToggleButton(contentFrame, "Body Hitbox Expander", hitboxEnabled, function(state)
+            hitboxEnabled = state
+            for _, p in ipairs(Players:GetPlayers()) do if p ~= LocalPlayer and p.Character then applyHitboxToCharacter(p, p.Character) end end
         end)
-
-        local hitboxGroup, hitboxGrid = makeGroup(pane, "Hitbox size: " .. tostring(hitboxSize), 110)
-        local sizePlus = makeSmallButton(hitboxGrid, "Size +")
-        local sizeMinus = makeSmallButton(hitboxGrid, "Size -")
-        sizePlus.MouseButton1Click:Connect(function()
-            hitboxSize = hitboxSize + 2
-            hitboxGroup:FindFirstChildOfClass("TextLabel").Text = "Hitbox size: " .. tostring(hitboxSize)
+        createSlider(contentFrame, "Body Hitbox Size", hitboxSize, 2, 100, function(val)
+            hitboxSize = val
             if hitboxEnabled then for _, p in ipairs(Players:GetPlayers()) do if p ~= LocalPlayer and p.Character then applyHitboxToCharacter(p, p.Character) end end end
         end)
-        sizeMinus.MouseButton1Click:Connect(function()
-            hitboxSize = math.max(2, hitboxSize - 2)
-            hitboxGroup:FindFirstChildOfClass("TextLabel").Text = "Hitbox size: " .. tostring(hitboxSize)
-            if hitboxEnabled then for _, p in ipairs(Players:GetPlayers()) do if p ~= LocalPlayer and p.Character then applyHitboxToCharacter(p, p.Character) end end end
+        createToggleButton(contentFrame, "Head Hitbox Expander", headHitboxEnabled, function(state)
+            headHitboxEnabled = state
+            for _, p in ipairs(Players:GetPlayers()) do if p ~= LocalPlayer and p.Character then applyHitboxToCharacter(p, p.Character) end end
         end)
-
-        -- FOV + Aimbot toggle
-        local fovBtn = makeButton(pane, "FOV + Aimbot: " .. (fovEnabled and "ON" or "OFF"))
-        fovBtn.MouseButton1Click:Connect(function()
-            fovEnabled = not fovEnabled
-            stickyTarget = nil
-            fovBtn.Text = "FOV + Aimbot: " .. (fovEnabled and "ON" or "OFF")
+        createSlider(contentFrame, "Head Hitbox Size", headHitboxSize, 1, 30, function(val)
+            headHitboxSize = val
+            if headHitboxEnabled then for _, p in ipairs(Players:GetPlayers()) do if p ~= LocalPlayer and p.Character then applyHitboxToCharacter(p, p.Character) end end end
         end)
-
-        -- FOV size adjust
-        local fovGroup, fovGrid = makeGroup(pane, "FOV size: " .. tostring(fovSize), 110)
-        local fovPlus = makeSmallButton(fovGrid, "FOV +")
-        local fovMinus = makeSmallButton(fovGrid, "FOV -")
-        fovPlus.MouseButton1Click:Connect(function()
-            fovSize = fovSize + 10
-            fovGroup:FindFirstChildOfClass("TextLabel").Text = "FOV size: " .. tostring(fovSize)
-        end)
-        fovMinus.MouseButton1Click:Connect(function()
-            fovSize = math.max(10, fovSize - 10)
-            fovGroup:FindFirstChildOfClass("TextLabel").Text = "FOV size: " .. tostring(fovSize)
-        end)
-
-        -- Aim smooth adjust (extended range)
-        local smoothGroup, smoothGrid = makeGroup(pane, ("Aim smooth: %.2f"):format(aimSmooth), 110)
-        local smoothPlus = makeSmallButton(smoothGrid, "Smooth +")
-        local smoothMinus = makeSmallButton(smoothGrid, "Smooth -")
-        smoothPlus.MouseButton1Click:Connect(function()
-            aimSmooth = math.min(1.00, aimSmooth + 0.05)
-            smoothGroup:FindFirstChildOfClass("TextLabel").Text = ("Aim smooth: %.2f"):format(aimSmooth)
-        end)
-        smoothMinus.MouseButton1Click:Connect(function()
-            aimSmooth = math.max(0.01, aimSmooth - 0.05)
-            smoothGroup:FindFirstChildOfClass("TextLabel").Text = ("Aim smooth: %.2f"):format(aimSmooth)
-        end)
-
-        -- Aim distance slider (50m .. ∞)
-        local distGroup = Instance.new("Frame", pane)
-        distGroup.Size = UDim2.new(1, -12, 0, 70)
-        distGroup.BackgroundTransparency = 1
-
-        local distLabel = Instance.new("TextLabel", distGroup)
-        distLabel.Size = UDim2.new(1, 0, 0, 20)
-        distLabel.Text = "Aim distance: " .. (aimMaxDistance == math.huge and "∞" or tostring(math.floor(aimMaxDistance)).."m")
-        distLabel.TextColor3 = Color3.fromRGB(220,220,230)
-        distLabel.Font = Enum.Font.Gotham
-        distLabel.TextSize = 12
-        distLabel.BackgroundTransparency = 1
-        distLabel.TextXAlignment = Enum.TextXAlignment.Left
-
-        local sliderBg = Instance.new("Frame", distGroup)
-        sliderBg.Size = UDim2.new(1, -12, 0, 20)
-        sliderBg.Position = UDim2.new(0, 6, 0, 28)
-        sliderBg.BackgroundColor3 = Color3.fromRGB(46, 48, 68)
-        sliderBg.BorderSizePixel = 0
-        createUICorner(sliderBg, 10)
-
-        local fill = Instance.new("Frame", sliderBg)
-        fill.Size = UDim2.new(1, 0, 1, 0)
-        fill.BackgroundColor3 = Color3.fromRGB(100, 120, 200)
-        fill.BorderSizePixel = 0
-        createUICorner(fill, 10)
-
-        local handle = Instance.new("Frame", sliderBg)
-        handle.Size = UDim2.new(0, 14, 1, 0)
-        handle.BackgroundColor3 = Color3.fromRGB(200, 210, 255)
-        handle.BorderSizePixel = 0
-        createUICorner(handle, 7)
-
-        local dragging = false
-        sliderBg.InputBegan:Connect(function(input)
-            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-                dragging = true
-            end
-        end)
-        UserInputService.InputEnded:Connect(function(input)
-            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-                dragging = false
-            end
-        end)
-
-        local function setSliderByRel(rel)
-            rel = math.clamp(rel, 0, 1)
-            fill.Size = UDim2.new(rel, 0, 1, 0)
-            handle.Position = UDim2.new(rel, -7, 0, 0)
-            local maxRange = 2000 -- 2km
-            if rel >= 0.99 then
-                aimMaxDistance = math.huge
-                distLabel.Text = "Aim distance: ∞"
-            else
-                aimMaxDistance = 50 + rel*(maxRange-50)
-                distLabel.Text = "Aim distance: "..tostring(math.floor(aimMaxDistance)).."m"
-            end
-        end
-
-        -- init slider according to current aimMaxDistance
-        do
-            local relInit
-            if aimMaxDistance == math.huge then relInit = 1
-            else
-                local maxRange = 2000
-                relInit = (aimMaxDistance - 50)/(maxRange - 50)
-            end
-            setSliderByRel(relInit or 1)
-        end
-
-        RunService.RenderStepped:Connect(function()
-            if dragging then
-                local mouseX = UserInputService:GetMouseLocation().X
-                local absX = sliderBg.AbsolutePosition.X
-                local width = sliderBg.AbsoluteSize.X
-                local rel = (mouseX - absX)/width
-                setSliderByRel(rel)
-            end
-        end)
+        createToggleButton(contentFrame, "FOV + Aimbot", fovEnabled, function(state) fovEnabled = state; stickyTarget = nil end)
+        createSlider(contentFrame, "FOV Size", fovSize, 10, 120, function(val) fovSize = val end)
+        createSlider(contentFrame, "Aim Smooth", math.floor(aimSmooth * 100), 1, 100, function(val) aimSmooth = val / 100 end)
+        createSlider(contentFrame, "Max Distance", math.min(aimMaxDistance, 10000), 50, 10000, function(val) aimMaxDistance = val end)
     end
 
-    -- Misc Tab (fixed + FPS Booster MAX)
-    local function showMisc()
-        clearContent()
-        local pane = makePane("Misc")
-
-        -- Infinite Jump
-        local ijBtn = makeButton(pane, "Infinite Jump: " .. (miscInfiniteJump and "ON" or "OFF"))
-        ijBtn.MouseButton1Click:Connect(function()
-            miscInfiniteJump = not miscInfiniteJump
-            ijBtn.Text = "Infinite Jump: " .. (miscInfiniteJump and "ON" or "OFF")
-        end)
-
-        -- Noclip
-        local noclipBtn = makeButton(pane, "Noclip: " .. (miscNoclip and "ON" or "OFF"))
-        noclipBtn.MouseButton1Click:Connect(function()
-            miscNoclip = not miscNoclip
-            noclipBtn.Text = "Noclip: " .. (miscNoclip and "ON" or "OFF")
-        end)
-
-        -- Speed
-        local speedGroup, speedGrid = makeGroup(pane, "Run speed: " .. tostring(miscSpeedValue), 110)
-        local speedToggle = makeSmallButton(speedGrid, "Speed: " .. (miscSpeedEnabled and "ON" or "OFF"))
-        local speedPlus = makeSmallButton(speedGrid, "Speed +")
-        local speedMinus = makeSmallButton(speedGrid, "Speed -")
-        speedToggle.MouseButton1Click:Connect(function()
-            miscSpeedEnabled = not miscSpeedEnabled
-            speedToggle.Text = "Speed: " .. (miscSpeedEnabled and "ON" or "OFF")
-            local hum = getHumanoid(LocalPlayer.Character)
-            if hum then
-                if miscSpeedEnabled then
-                    originalWalkSpeed = hum.WalkSpeed or originalWalkSpeed
-                    hum.WalkSpeed = miscSpeedValue
-                else
-                    hum.WalkSpeed = originalWalkSpeed
+    -- Function Tab
+    local function showFunction()
+        clearContent(); setActiveTab("Function"); showingModelList = false
+        createToggleButton(contentFrame, "God Mode (Bất Tử)", godModeEnabled, function(state)
+            godModeEnabled = state
+            if state then
+                if godModeConnection then godModeConnection:Disconnect() end
+                local hum = getHumanoid(LocalPlayer.Character)
+                if hum then
+                    hum.BreakJointsOnDeath = false 
+                    hum.HealthChanged:Connect(function() if godModeEnabled and hum.Health < hum.MaxHealth then hum.Health = hum.MaxHealth end end)
                 end
-            end
+                godModeConnection = RunService.Stepped:Connect(function()
+                    if godModeEnabled and LocalPlayer.Character then
+                        local h = getHumanoid(LocalPlayer.Character)
+                        if h then h.Health = h.MaxHealth; h:SetStateEnabled(Enum.HumanoidStateType.Dead, false) end
+                    else if godModeConnection then godModeConnection:Disconnect() end end
+                end)
+            else if godModeConnection then godModeConnection:Disconnect(); godModeConnection = nil end end
         end)
-        speedPlus.MouseButton1Click:Connect(function()
-            miscSpeedValue = miscSpeedValue + 2
-            speedGroup:FindFirstChildOfClass("TextLabel").Text = "Run speed: " .. tostring(miscSpeedValue)
-            local hum = getHumanoid(LocalPlayer.Character)
-            if hum and miscSpeedEnabled then hum.WalkSpeed = miscSpeedValue end
-        end)
-        speedMinus.MouseButton1Click:Connect(function()
-            miscSpeedValue = math.max(8, miscSpeedValue - 2)
-            speedGroup:FindFirstChildOfClass("TextLabel").Text = "Run speed: " .. tostring(miscSpeedValue)
-            local hum = getHumanoid(LocalPlayer.Character)
-            if hum and miscSpeedEnabled then hum.WalkSpeed = miscSpeedValue end
-        end)
-
-        -- Fly toggle (fixed)
-        local flyBtn = makeButton(pane, "Fly: " .. (miscFlyEnabled and "ON" or "OFF"))
-        flyBtn.MouseButton1Click:Connect(function()
-            miscFlyEnabled = not miscFlyEnabled
-            if miscFlyEnabled then
-                if flyConn then flyConn:Disconnect() end
-                flyConn = RunService.RenderStepped:Connect(function()
-                    local hrp = getHRP(LocalPlayer.Character)
-                    if not hrp then return end
-                    local cam = Camera
-                    local move = Vector3.new()
-                    if UserInputService:IsKeyDown(Enum.KeyCode.W) then move += cam.CFrame.LookVector end
-                    if UserInputService:IsKeyDown(Enum.KeyCode.S) then move -= cam.CFrame.LookVector end
-                    if UserInputService:IsKeyDown(Enum.KeyCode.A) then move -= cam.CFrame.RightVector end
-                    if UserInputService:IsKeyDown(Enum.KeyCode.D) then move += cam.CFrame.RightVector end
-                    if UserInputService:IsKeyDown(Enum.KeyCode.Space) then move += cam.CFrame.UpVector end
-                    if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then move -= cam.CFrame.UpVector end
-                    if move.Magnitude > 0 then
-                        hrp.CFrame = hrp.CFrame + move.Unit * (miscFlySpeed/10)
-                    end
+        createToggleButton(contentFrame, "Invisible (Ghost Mode)", invisibleEnabled, function(state)
+            invisibleEnabled = state
+            if state then
+                if invisibleConnection then invisibleConnection:Disconnect() end
+                invisibleConnection = RunService.Stepped:Connect(function()
+                    if invisibleEnabled and LocalPlayer.Character then
+                        for _, part in pairs(LocalPlayer.Character:GetDescendants()) do
+                            if part:IsA("BasePart") then part.Transparency = 1; part.CanCollide = false
+                            elseif part:IsA("Decal") or part:IsA("Texture") then part.Transparency = 1 end
+                        end
+                    else if invisibleConnection then invisibleConnection:Disconnect() end end
                 end)
             else
-                if flyConn then flyConn:Disconnect() flyConn = nil end
-            end
-            flyBtn.Text = "Fly: " .. (miscFlyEnabled and "ON" or "OFF")
-        end)
-
-        -- Fly speed
-        local flyGroup, flyGrid = makeGroup(pane, "Fly speed: " .. tostring(miscFlySpeed), 110)
-        local flyPlus = makeSmallButton(flyGrid, "Speed +")
-        local flyMinus = makeSmallButton(flyGrid, "Speed -")
-        flyPlus.MouseButton1Click:Connect(function()
-            miscFlySpeed = miscFlySpeed + 10
-            flyGroup:FindFirstChildOfClass("TextLabel").Text = "Fly speed: " .. tostring(miscFlySpeed)
-        end)
-        flyMinus.MouseButton1Click:Connect(function()
-            miscFlySpeed = math.max(10, miscFlySpeed - 10)
-            flyGroup:FindFirstChildOfClass("TextLabel").Text = "Fly speed: " .. tostring(miscFlySpeed)
-        end)
-
-        -- FPS Booster (one-time, MAX optimization)
-        local fpsBtn = makeButton(pane, "FPS Booster (MAX)")
-        fpsBtn.MouseButton1Click:Connect(function()
-            local lighting = game:GetService("Lighting")
-            lighting.GlobalShadows = false
-            lighting.FogEnd = 1e9
-            lighting.Brightness = 1
-            lighting.EnvironmentSpecularScale = 0
-            lighting.EnvironmentDiffuseScale = 0
-            for _,v in ipairs(lighting:GetChildren()) do
-                if v:IsA("PostEffect") then v.Enabled = false end
-            end
-
-            local terrain = workspace:FindFirstChildOfClass("Terrain")
-            if terrain then
-                terrain.WaterWaveSize = 0
-                terrain.WaterWaveSpeed = 0
-                terrain.WaterReflectance = 0
-                terrain.WaterTransparency = 1
-            end
-
-            for _,v in ipairs(workspace:GetDescendants()) do
-                if v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Beam") or v:IsA("Smoke") or v:IsA("Fire") or v:IsA("Sparkles") then
-                    v.Enabled = false
-                elseif v:IsA("Decal") or v:IsA("Texture") then
-                    v.Transparency = 1
-                elseif v:IsA("MeshPart") then
-                    v.RenderFidelity = Enum.RenderFidelity.Performance
-                end
-            end
-
-            workspace.StreamingEnabled = true
-            workspace.InterpolationThrottling = Enum.InterpolationThrottlingMode.Disabled
-
-            fpsBtn.Text = "FPS Booster Applied (MAX)"
-            fpsBtn.AutoButtonColor = false
-            fpsBtn.BackgroundColor3 = Color3.fromRGB(60, 120, 60)
-        end)
-    end
-
-    -- ESP Model Tab (toggles + on-demand list)
-    local function showModelESP()
-        clearContent()
-        local pane = makePane("ESP Model")
-
-        local toggleModelESP = makeButton(pane, "ESP Model: " .. (espModelEnabled and "ON" or "OFF"))
-        toggleModelESP.MouseButton1Click:Connect(function()
-            espModelEnabled = not espModelEnabled
-            toggleModelESP.Text = "ESP Model: " .. (espModelEnabled and "ON" or "OFF")
-            if espModelEnabled then applyModelHighlight() else
-                for _,m in ipairs(workspace:GetDescendants()) do
-                    if m:IsA("Model") then
-                        local hl=m:FindFirstChild("ModelHighlight")
-                        if hl then hl.Enabled=false end
+                if invisibleConnection then invisibleConnection:Disconnect(); invisibleConnection = nil end
+                if LocalPlayer.Character then
+                    for _, part in pairs(LocalPlayer.Character:GetDescendants()) do
+                        if part:IsA("BasePart") then
+                            if part.Name == "HumanoidRootPart" then part.Transparency = 1
+                            else part.Transparency = 0; part.CanCollide = true end
+                        elseif part:IsA("Decal") or part:IsA("Texture") then part.Transparency = 0 end
                     end
                 end
             end
         end)
-
-        local mhBtn = makeButton(pane, "Model Hitbox (NPC): " .. (modelHitboxEnabled and "ON" or "OFF"))
-        mhBtn.MouseButton1Click:Connect(function()
-            modelHitboxEnabled = not modelHitboxEnabled
-            mhBtn.Text = "Model Hitbox (NPC): " .. (modelHitboxEnabled and "ON" or "OFF")
-            for _,obj in ipairs(workspace:GetDescendants()) do applyHitboxToModel(obj) end
+        createToggleButton(contentFrame, "Instant Interact (Giữ E)", instantPromptEnabled, function(state)
+            instantPromptEnabled = state
+            if state then
+                if instantPromptConnection then instantPromptConnection:Disconnect() end
+                for _, v in pairs(workspace:GetDescendants()) do if v:IsA("ProximityPrompt") then v.HoldDuration = 0 end end
+                instantPromptConnection = workspace.DescendantAdded:Connect(function(v)
+                    if instantPromptEnabled and v:IsA("ProximityPrompt") then v.HoldDuration = 0 end
+                end)
+            else if instantPromptConnection then instantPromptConnection:Disconnect(); instantPromptConnection = nil end end
         end)
-
-        local mhGroup, mhGrid = makeGroup(pane, "Model Hitbox size: " .. tostring(modelHitboxSize), 110)
-        local mhPlus = makeSmallButton(mhGrid, "Size +")
-        local mhMinus = makeSmallButton(mhGrid, "Size -")
-        mhPlus.MouseButton1Click:Connect(function()
-            modelHitboxSize = modelHitboxSize + 2
-            mhGroup:FindFirstChildOfClass("TextLabel").Text = "Model Hitbox size: " .. tostring(modelHitboxSize)
-            if modelHitboxEnabled then for _,obj in ipairs(workspace:GetDescendants()) do applyHitboxToModel(obj) end end
+        createToggleButton(contentFrame, "Spinbot", spinBotEnabled, function(state)
+            spinBotEnabled = state
+            if state then
+                if spinBotConnection then spinBotConnection:Disconnect() end
+                spinBotConnection = RunService.RenderStepped:Connect(function()
+                    if spinBotEnabled and LocalPlayer.Character then
+                        local hrp = getHRP(LocalPlayer.Character)
+                        if hrp then hrp.CFrame = hrp.CFrame * CFrame.Angles(0, math.rad(spinBotSpeed), 0) end
+                    else if spinBotConnection then spinBotConnection:Disconnect() end end
+                end)
+            else if spinBotConnection then spinBotConnection:Disconnect(); spinBotConnection = nil end end
         end)
-        mhMinus.MouseButton1Click:Connect(function()
-            modelHitboxSize = math.max(2, modelHitboxSize - 2)
-            mhGroup:FindFirstChildOfClass("TextLabel").Text = "Model Hitbox size: " .. tostring(modelHitboxSize)
-            if modelHitboxEnabled then for _,obj in ipairs(workspace:GetDescendants()) do applyHitboxToModel(obj) end end
-        end)
+        createSlider(contentFrame, "Spin Speed", spinBotSpeed, 1, 100, function(val) spinBotSpeed = val end)
+    end
 
-        local espTextBtn = makeButton(pane, "ESP Text NPC: " .. (ESPTextEnabled and "ON" or "OFF"))
-        espTextBtn.MouseButton1Click:Connect(function()
-            ESPTextEnabled = not ESPTextEnabled
-            espTextBtn.Text = "ESP Text NPC: " .. (ESPTextEnabled and "ON" or "OFF")
-            if ESPTextEnabled then
-                if ESPTextConnection then ESPTextConnection:Disconnect() end
-                ESPTextConnection = RunService.Heartbeat:Connect(scanNPCModelsForText)
+    -- Misc Tab
+    local function showMisc()
+        clearContent(); setActiveTab("Misc"); showingModelList = false
+        createActionButton(contentFrame, "🔥 FPS Booster (Low Graphics)", function() boostFPS() end)
+        createToggleButton(contentFrame, "Full Bright (Sáng)", miscFullBrightEnabled, function(state)
+            miscFullBrightEnabled = state
+            if state then
+                saveOriginalLighting()
+                if fullBrightConnection then fullBrightConnection:Disconnect() end
+                fullBrightConnection = RunService.RenderStepped:Connect(function()
+                    Lighting.Brightness = 2; Lighting.ClockTime = 14; Lighting.GlobalShadows = false
+                    Lighting.Ambient = Color3.fromRGB(255, 255, 255); Lighting.OutdoorAmbient = Color3.fromRGB(255, 255, 255)
+                end)
             else
-                if ESPTextConnection then ESPTextConnection:Disconnect() ESPTextConnection = nil end
-                for _, v in ipairs(workspace:GetDescendants()) do
-                    if v:IsA("Model") and v:FindFirstChild("NameTag") then v.NameTag:Destroy() end
-                end
+                if fullBrightConnection then fullBrightConnection:Disconnect(); fullBrightConnection = nil end
+                restoreLighting()
             end
         end)
-
-        local listBtn = makeButton(pane, "List Models")
-        listBtn.MouseButton1Click:Connect(function()
-            if modelListFrameRef and modelListFrameRef.Parent == pane then
-                modelListFrameRef:Destroy()
-                modelListFrameRef = nil
+        createToggleButton(contentFrame, "No Fog (Xóa Mù)", miscFogEnabled, function(state)
+            miscFogEnabled = state
+            if state then saveOriginalLighting(); Lighting.FogEnd = 1000000; Lighting.FogStart = 0 else restoreFog() end
+        end)
+        createToggleButton(contentFrame, "Infinite Jump", miscInfiniteJump, function(state) miscInfiniteJump = state end)
+        createToggleButton(contentFrame, "Noclip", miscNoclip, function(state) miscNoclip = state end)
+        createToggleButton(contentFrame, "Speed Boost", miscSpeedEnabled, function(state)
+            miscSpeedEnabled = state; local hum = getHumanoid(LocalPlayer.Character)
+            if hum then
+                if state then originalWalkSpeed = hum.WalkSpeed; hum.WalkSpeed = miscSpeedValue
+                else hum.WalkSpeed = originalWalkSpeed end
             end
+        end)
+        createSlider(contentFrame, "Speed Value", miscSpeedValue, 16, 150, function(val)
+            miscSpeedValue = val
+            if miscSpeedEnabled then local hum = getHumanoid(LocalPlayer.Character); if hum then hum.WalkSpeed = val end end
+        end)
+        createToggleButton(contentFrame, "Bring All (Client/Hit)", miscBringAllEnabled, function(state)
+            miscBringAllEnabled = state
+            if state then
+                if bringAllConnection then bringAllConnection:Disconnect() end
+                bringAllConnection = RunService.Stepped:Connect(function()
+                    if not miscBringAllEnabled then if bringAllConnection then bringAllConnection:Disconnect() end; return end
+                    local myRoot = getHRP(LocalPlayer.Character); if not myRoot then return end
+                    for _, p in ipairs(Players:GetPlayers()) do
+                        if p ~= LocalPlayer and isAlive(p) then
+                            if not (teamFilterEnabled and sameTeam(p, LocalPlayer)) then
+                                local targetRoot = getHRP(p.Character)
+                                if targetRoot then
+                                    targetRoot.CFrame = myRoot.CFrame * CFrame.new(0, 0, -6)
+                                    targetRoot.Velocity = Vector3.new(0,0,0); targetRoot.AssemblyLinearVelocity = Vector3.new(0,0,0)
+                                end
+                            end
+                        end
+                    end
+                end)
+            else if bringAllConnection then bringAllConnection:Disconnect(); bringAllConnection = nil end end
+        end)
+        createToggleButton(contentFrame, "Fly Mode V3 (Mobile Fix)", miscFlyEnabled, function(state)
+            miscFlyEnabled = state; if state then startFlyModeV3() else stopFlyModeV3() end
+        end)
+        createSlider(contentFrame, "Fly Speed V3", flySpeedV3, 10, 200, function(val) flySpeedV3 = val end)
+    end
 
-            local listLabel = Instance.new("TextLabel", pane)
-            listLabel.Size = UDim2.new(1, -12, 0, 22)
-            listLabel.BackgroundTransparency = 1
-            listLabel.Text = "Danh sách model (bấm dòng để Add/Remove ESP)"
-            listLabel.TextColor3 = Color3.fromRGB(220, 220, 230)
-            listLabel.Font = Enum.Font.Gotham
-            listLabel.TextSize = 12
-            listLabel.TextXAlignment = Enum.TextXAlignment.Left
-
-            local listFrame = Instance.new("Frame", pane)
-            listFrame.Size = UDim2.new(1, -12, 0, 180)
-            listFrame.BackgroundColor3 = Color3.fromRGB(26, 28, 40)
-            listFrame.BorderSizePixel = 0
-            createUICorner(listFrame, 10)
-            local listStroke = Instance.new("UIStroke", listFrame)
-            listStroke.Thickness = 1
-            listStroke.Color = Color3.fromRGB(70, 75, 120)
-            modelListFrameRef = listFrame
-
-            local listScroll = Instance.new("ScrollingFrame", listFrame)
-            listScroll.Size = UDim2.new(1, -10, 1, -10)
-            listScroll.Position = UDim2.new(0, 5, 0, 5)
-            listScroll.BackgroundTransparency = 1
-            listScroll.ScrollBarThickness = 6
-            listScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-            local listLayout = Instance.new("UIListLayout", listScroll)
-            listLayout.Padding = UDim.new(0, 4)
-            listLayout.SortOrder = Enum.SortOrder.LayoutOrder
-
+    -- ESP Model Tab (UPDATED WITH CATEGORIZATION & FIXED TOGGLE)
+    local function showModel()
+        clearContent(); setActiveTab("Model")
+        startModelLoop() 
+        
+        if showingModelList then
+            createActionButton(contentFrame, "← Back", function() showingModelList = false; showModel() end)
+            
+            local infoLabel = Instance.new("TextLabel")
+            infoLabel.Size = UDim2.new(1, -16, 0, 24); infoLabel.BackgroundTransparency = 1
+            infoLabel.Text = "📋 Danh sách Model (Lọc theo tên duy nhất). Click để bật/tắt ESP."
+            infoLabel.TextColor3 = Color3.fromRGB(200, 200, 200); infoLabel.Font = Enum.Font.GothamMedium
+            infoLabel.TextSize = 10; infoLabel.TextXAlignment = Enum.TextXAlignment.Left; infoLabel.Parent = contentFrame
+            
             local seen = {}
+            local mobModels = {}
+            local objectModels = {}
+
+            -- QUÉT VÀ PHÂN LOẠI MODEL
             for _, obj in ipairs(workspace:GetDescendants()) do
                 if obj:IsA("Model") and not Players:GetPlayerFromCharacter(obj) then
                     if not seen[obj.Name] then
                         seen[obj.Name] = true
-                        local row = Instance.new("TextButton", listScroll)
-                        row.Size = UDim2.new(1, -8, 0, 28)
-                        row.BackgroundColor3 = Color3.fromRGB(34, 36, 52)
-                        row.Text = tableContains(modelHighlightList, obj.Name) and ("Remove ESP: "..obj.Name) or ("Add ESP: "..obj.Name)
-                        row.TextColor3 = Color3.fromRGB(230, 230, 240)
-                        row.Font = Enum.Font.Gotham
-                        row.TextSize = 12
-                        row.AutoButtonColor = false
-                        createUICorner(row, 8)
-                        row.MouseButton1Click:Connect(function()
-                            if not tableContains(modelHighlightList, obj.Name) then
-                                table.insert(modelHighlightList, obj.Name)
-                                applyModelHighlight()
-                                row.Text = "Remove ESP: "..obj.Name
-                            else
-                                tableRemoveValue(modelHighlightList, obj.Name)
-                                for _,m in ipairs(findModelsByName(obj.Name)) do
-                                    local hl=m:FindFirstChild("ModelHighlight")
-                                    if hl then hl:Destroy() end
-                                end
-                                row.Text = "Add ESP: "..obj.Name
-                            end
-                        end)
+                        if obj:FindFirstChildOfClass("Humanoid") then
+                            table.insert(mobModels, obj)
+                        else
+                            table.insert(objectModels, obj)
+                        end
                     end
                 end
             end
-        end)
+
+            -- Hàm tạo button có gắn tag phân loại rõ ràng
+            local function createCategoryButton(obj, category, icon)
+                local isActive = tableContains(modelHighlightList, obj.Name)
+                if not isActive and autoHumanoidModelEnabled and category == "Mob" then
+                    local h = obj:FindFirstChildOfClass("Humanoid")
+                    local root = obj:FindFirstChild("HumanoidRootPart") or obj:FindFirstChild("Head")
+                    if h and h.Health > 0 and root then isActive = true end
+                end
+
+                local btn = Instance.new("TextButton")
+                btn.Size = UDim2.new(1, -16, 0, 32)
+                btn.BackgroundColor3 = isActive and Color3.fromRGB(70, 150, 70) or Color3.fromRGB(40, 43, 62)
+                btn.Text = (isActive and "✓ " or "   ") .. icon .. " " .. obj.Name
+                btn.TextColor3 = Color3.fromRGB(240, 242, 250); btn.Font = Enum.Font.Gotham; btn.TextSize = 11
+                btn.TextXAlignment = Enum.TextXAlignment.Left; btn.AutoButtonColor = false; btn.Parent = contentFrame
+                createCorner(btn, 5); createStroke(btn, 1, Color3.fromRGB(80, 85, 130))
+                
+                local padding = Instance.new("UIPadding"); padding.PaddingLeft = UDim.new(0, 8); padding.Parent = btn
+
+                btn.MouseButton1Click:Connect(function()
+                    if not tableContains(modelHighlightList, obj.Name) then
+                        table.insert(modelHighlightList, obj.Name); refreshModelCache()
+                        btn.BackgroundColor3 = Color3.fromRGB(70, 150, 70)
+                        btn.Text = "✓ " .. icon .. " " .. obj.Name
+                    else
+                        tableRemoveValue(modelHighlightList, obj.Name); clearSpecificModelVisuals(obj.Name); refreshModelCache()
+                        local stillActive = false
+                        if autoHumanoidModelEnabled and category == "Mob" then
+                            local h = obj:FindFirstChildOfClass("Humanoid")
+                            local root = obj:FindFirstChild("HumanoidRootPart") or obj:FindFirstChild("Head")
+                            if h and h.Health > 0 and root then stillActive = true end
+                        end
+                        btn.BackgroundColor3 = stillActive and Color3.fromRGB(70, 150, 70) or Color3.fromRGB(40, 43, 62)
+                        btn.Text = (btn.BackgroundColor3 == Color3.fromRGB(70, 150, 70) and "✓ " or "   ") .. icon .. " " .. obj.Name
+                    end
+                end)
+            end
+
+            -- HIỂN THỊ DANH SÁCH NPC / MOBS
+            if #mobModels > 0 then
+                local header = Instance.new("TextLabel")
+                header.Size = UDim2.new(1, -16, 0, 28); header.BackgroundColor3 = Color3.fromRGB(60, 35, 35)
+                header.Text = "👹 NPC / QUÁI MOB (" .. #mobModels .. ")"; header.TextColor3 = Color3.fromRGB(255, 100, 100)
+                header.Font = Enum.Font.GothamBold; header.TextSize = 12; header.TextXAlignment = Enum.TextXAlignment.Left
+                header.Parent = contentFrame; createCorner(header, 5)
+                local pad = Instance.new("UIPadding"); pad.PaddingLeft = UDim.new(0, 8); pad.Parent = header
+                for _, obj in ipairs(mobModels) do createCategoryButton(obj, "Mob", "👹") end
+            end
+
+            -- HIỂN THỊ DANH SÁCH OBJECTS / DOORS
+            if #objectModels > 0 then
+                local header = Instance.new("TextLabel")
+                header.Size = UDim2.new(1, -16, 0, 28); header.BackgroundColor3 = Color3.fromRGB(35, 45, 60)
+                header.Text = "📦 VẬT THỂ / DOORS (" .. #objectModels .. ")"; header.TextColor3 = Color3.fromRGB(100, 200, 255)
+                header.Font = Enum.Font.GothamBold; header.TextSize = 12; header.TextXAlignment = Enum.TextXAlignment.Left
+                header.Parent = contentFrame; createCorner(header, 5)
+                local pad = Instance.new("UIPadding"); pad.PaddingLeft = UDim.new(0, 8); pad.Parent = header
+                for _, obj in ipairs(objectModels) do createCategoryButton(obj, "Obj", "📦") end
+            end
+            
+            if #mobModels == 0 and #objectModels == 0 then
+                local noModelsLabel = Instance.new("TextLabel")
+                noModelsLabel.Size = UDim2.new(1, -16, 0, 32); noModelsLabel.BackgroundTransparency = 1
+                noModelsLabel.Text = "⚠️ Không tìm thấy Model nào trong Workspace"; noModelsLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
+                noModelsLabel.Font = Enum.Font.Gotham; noModelsLabel.TextSize = 11; noModelsLabel.Parent = contentFrame
+            end
+        else
+            createToggleButton(contentFrame, "Enable Model ESP (Highlight)", espModelEnabled, function(state)
+                espModelEnabled = state; if not state then clearAllModelVisuals() end 
+            end)
+            createToggleButton(contentFrame, "Auto Detect Humanoid Models", autoHumanoidModelEnabled, function(state)
+                autoHumanoidModelEnabled = state; refreshModelCache()
+                if not state then clearAllModelVisuals(); refreshModelCache() end
+            end)
+            createToggleButton(contentFrame, "Model Hitbox Body (NPC)", modelHitboxEnabled, function(state)
+                modelHitboxEnabled = state; if not state then clearAllModelVisuals() end
+            end)
+            createSlider(contentFrame, "Body Hitbox Size", modelHitboxSize, 2, 20, function(val) modelHitboxSize = val end)
+            createToggleButton(contentFrame, "Model Hitbox Head", modelHeadHitboxEnabled, function(state)
+                modelHeadHitboxEnabled = state; if not state then clearAllModelVisuals() end
+            end)
+            createSlider(contentFrame, "Head Hitbox Size", modelHeadHitboxSize, 1, 20, function(val) modelHeadHitboxSize = val end)
+            createToggleButton(contentFrame, "ESP Text & Distance", ESPTextEnabled, function(state)
+                ESPTextEnabled = state; if not state then clearAllModelVisuals() end
+            end)
+            createToggleButton(contentFrame, "Proximity Alert (Báo Gần)", modelNotifyEnabled, function(state) modelNotifyEnabled = state end)
+            createSlider(contentFrame, "Alert Distance", modelNotifyDistance, 10, 500, function(val) modelNotifyDistance = val end)
+            createActionButton(contentFrame, "Select Specific Models List", function() showingModelList = true; showModel() end)
+        end
     end
 
-    -- Sidebar buttons
-    local espBtn = makeSidebarButton(sidebar, "ESP", 1)
-    local combatBtn = makeSidebarButton(sidebar, "Combat", 2)
-    local miscBtn = makeSidebarButton(sidebar, "Misc", 3)
-    local modelBtn = makeSidebarButton(sidebar, "ESP Model", 4)
+    local espBtn = createTabButton("ESP", "👁️")
+    local combatBtn = createTabButton("Combat", "⚔️")
+    local functionBtn = createTabButton("Function", "⚙️")
+    local miscBtn = createTabButton("Misc", "🔧")
+    local modelBtn = createTabButton("Model", "📦")
 
     espBtn.MouseButton1Click:Connect(showESP)
     combatBtn.MouseButton1Click:Connect(showCombat)
+    functionBtn.MouseButton1Click:Connect(showFunction)
     miscBtn.MouseButton1Click:Connect(showMisc)
-    modelBtn.MouseButton1Click:Connect(showModelESP)
+    modelBtn.MouseButton1Click:Connect(showModel)
 
-    -- default
-    showESP()
+    showMisc()
 end
 
--- Init
-for _,p in ipairs(Players:GetPlayers()) do setupPlayerConnections(p) end
 Players.PlayerAdded:Connect(setupPlayerConnections)
-
+for _,p in ipairs(Players:GetPlayers()) do setupPlayerConnections(p) end
+Players.PlayerRemoving:Connect(function(p)
+    if playerTextTags[p] then playerTextTags[p]:Destroy(); playerTextTags[p] = nil end
+end)
 LocalPlayer.CharacterAdded:Connect(function(char)
-    task.wait(0.2)
-    local hum = getHumanoid(char)
+    task.wait(0.2); local hum = getHumanoid(char)
     if hum then
         if miscSpeedEnabled then hum.WalkSpeed = miscSpeedValue else hum.WalkSpeed = originalWalkSpeed end
+        hum.Died:Connect(function()
+            if miscFlyEnabled then stopFlyModeV3(); miscFlyEnabled = false end
+            if isFollowingPlayer then isFollowingPlayer = false; if followConnection then followConnection:Disconnect() end end
+            if miscBringAllEnabled then miscBringAllEnabled = false; if bringAllConnection then bringAllConnection:Disconnect() end end
+            if godModeEnabled then godModeEnabled = false; if godModeConnection then godModeConnection:Disconnect() end end
+            if spinBotEnabled then spinBotEnabled = false; if spinBotConnection then spinBotConnection:Disconnect() end end
+            if invisibleEnabled then invisibleEnabled = false; if invisibleConnection then invisibleConnection:Disconnect() end end
+        end)
     end
 end)
-
--- Optimized maintenance every 2s
 task.spawn(function()
     while true do
-        task.wait(2)
-        if highlightEnabled then
-            for _,p in ipairs(Players:GetPlayers()) do addPlayerHighlight(p) end
-        end
-        if hitboxEnabled or teamFilterEnabled then
-            for _,p in ipairs(Players:GetPlayers()) do applyHitboxToCharacter(p, p.Character) end
-        end
-        if espModelEnabled and #modelHighlightList > 0 then applyModelHighlight() end
-        for _,obj in ipairs(workspace:GetDescendants()) do applyHitboxToModel(obj) end -- respects modelHitboxEnabled internally
-    end
-end)
-
--- Infinite jump
-UserInputService.JumpRequest:Connect(function()
-    if miscInfiniteJump then
-        local hum=getHumanoid(LocalPlayer.Character)
-        if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
-    end
-end)
-
--- Noclip
-RunService.Stepped:Connect(function()
-    if miscNoclip then
-        local char = LocalPlayer.Character
-        if char then
-            for _,part in ipairs(char:GetDescendants()) do
-                if part:IsA("BasePart") then part.CanCollide=false end
+        task.wait(1.5); local esp_enabled = espNameEnabled or espHealthEnabled or espDistanceEnabled
+        for _,p in ipairs(Players:GetPlayers()) do 
+            if p.Character then
+                addPlayerHighlight(p); applyHitboxToCharacter(p, p.Character)
+                if esp_enabled then updatePlayerTextESP(p) end
             end
         end
     end
 end)
-
--- Fly follow (optional)
-RunService.RenderStepped:Connect(function()
-    if miscFlyFollowEnabled and miscTargetPlayer and miscTargetPlayer.Character then
-        local myHRP = getHRP(LocalPlayer.Character)
-        local targetHRP = getHRP(miscTargetPlayer.Character)
-        if myHRP and targetHRP then
-            local targetPos = targetHRP.Position + Vector3.new(0, 4, 0)
-            myHRP.CFrame = myHRP.CFrame:Lerp(CFrame.new(targetPos, targetPos + Camera.CFrame.LookVector), 0.18)
-        end
+UserInputService.JumpRequest:Connect(function()
+    if miscInfiniteJump then local hum = getHumanoid(LocalPlayer.Character); if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end end
+end)
+RunService.Stepped:Connect(function()
+    if miscNoclip then
+        local char = LocalPlayer.Character
+        if char then for _,part in ipairs(char:GetDescendants()) do if part:IsA("BasePart") then part.CanCollide = false end end end
     end
 end)
-
--- FOV + Aimbot loop
 RunService.RenderStepped:Connect(function()
     if fovEnabled then
         ensureFOVCircle()
         if fovCircle then
-            fovCircle.Radius = fovSize
-            fovCircle.Position = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
-            hue = (hue + 0.005) % 1
-            fovCircle.Color = Color3.fromHSV(hue, 1, 1)
-            fovCircle.Visible = true
+            fovCircle.Radius = fovSize; fovCircle.Position = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
+            hue = (hue + 0.005) % 1; fovCircle.Color = Color3.fromHSV(hue, 1, 1); fovCircle.Visible = true
         end
-    else
-        if fovCircle then fovCircle.Visible = false end
-    end
-
+    else if fovCircle then fovCircle.Visible = false end end
     if fovEnabled then
-        if not (stickyTarget and isAlive(stickyTarget)) then
-            stickyTarget = getClosestTargetInFOV()
+        if not (stickyTarget and isAlive(stickyTarget)) then stickyTarget = getClosestTargetInFOV()
         else
             local head = getHead(stickyTarget.Character)
             if head then
-                local wp, onScreen = Camera:WorldToViewportPoint(head.Position)
-                local center = Camera.ViewportSize/2
+                local wp, onScreen = Camera:WorldToViewportPoint(head.Position); local center = Camera.ViewportSize/2
                 local distScreen = (Vector2.new(wp.X, wp.Y) - Vector2.new(center.X, center.Y)).Magnitude
                 local dist3d = (head.Position - Camera.CFrame.Position).Magnitude
-                if (not onScreen) or distScreen > fovSize or dist3d > aimMaxDistance then
-                    stickyTarget = getClosestTargetInFOV()
-                end
-            else
-                stickyTarget = getClosestTargetInFOV()
-            end
+                if (not onScreen) or distScreen > fovSize or dist3d > aimMaxDistance then stickyTarget = getClosestTargetInFOV() end
+            else stickyTarget = getClosestTargetInFOV() end
         end
-
         if stickyTarget and isAlive(stickyTarget) then
             local head = getHead(stickyTarget.Character)
             if head then
-                local current = Camera.CFrame
-                local target = CFrame.new(current.Position, head.Position)
+                local current = Camera.CFrame; local target = CFrame.new(current.Position, head.Position)
                 Camera.CFrame = current:Lerp(target, math.clamp(aimSmooth, 0.01, 1.00))
             end
         end
-    else
-        stickyTarget = nil
-    end
+    else stickyTarget = nil end
 end)
 
--- Create UI
 createMenu()
+print("✅ Script Loaded: 4.8.1 with Fixed Categorized Model List & Toggle Logic")
